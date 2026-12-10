@@ -83,21 +83,26 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-export async function fetchCloudData(token: string): Promise<AppData> {
-  const result = await request<{ data?: AppData | null } | null>('/api/data', {
+type CloudSnapshot = { data: AppData | null; version?: string };
+type CloudCheck = CloudSnapshot | { unchanged: true; version?: string };
+
+export async function fetchCloudData(token: string, version?: string): Promise<CloudCheck> {
+  const path = version ? `/api/data?version=${encodeURIComponent(version)}` : '/api/data';
+  const result = await request<(Partial<CloudSnapshot> & { unchanged?: boolean }) | null>(path, {
     headers: { Authorization: `Bearer ${token}` },
+    cache: 'no-store',
   });
-  if (result?.data === null) {
-    throw new ApiError('云端暂无数据', 404, 'NO_CLOUD_DATA');
+  if (version && result?.unchanged === true && result.version === version) {
+    return { unchanged: true, version };
   }
-  if (!isObject(result?.data)) {
+  if (result?.data !== null && !isObject(result?.data)) {
     throw new ApiError('服务器未返回有效的云端数据', undefined, 'INVALID_CLOUD_RESPONSE');
   }
-  return result.data;
+  return { data: result.data, version: result.version };
 }
 
-export async function syncCloudData(token: string, data: AppData): Promise<AppData> {
-  const result = await request<{ ok?: boolean; data?: AppData } | null>('/api/data', {
+export async function syncCloudData(token: string, data: AppData): Promise<{ data: AppData; version?: string }> {
+  const result = await request<{ ok?: boolean; data?: AppData; version?: string } | null>('/api/data', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
     body: JSON.stringify({ data }),
@@ -107,5 +112,36 @@ export async function syncCloudData(token: string, data: AppData): Promise<AppDa
     || !Array.isArray(merged.expenses) || !Array.isArray(merged.incomes) || !Array.isArray(merged.exceptions)) {
     throw new ApiError('服务器未返回有效的同步结果', undefined, 'INVALID_CLOUD_RESPONSE');
   }
-  return merged;
+  return { data: merged, version: result.version };
+}
+
+export async function watchCloudChanges(token: string, controller: AbortController, onChange: () => void) {
+  let timeout = window.setTimeout(() => controller.abort(), 45_000);
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/data/events`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!response.ok || !response.headers.get('Content-Type')?.startsWith('text/event-stream') || !response.body) return;
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      window.clearTimeout(timeout);
+      timeout = window.setTimeout(() => controller.abort(), 45_000);
+      buffer += decoder.decode(value, { stream: true });
+      const events = buffer.split('\n\n');
+      buffer = events.pop() ?? '';
+      for (const event of events) {
+        if (/^event: (ready|changed)\n/.test(event)) onChange();
+      }
+    }
+  } finally {
+    window.clearTimeout(timeout);
+    controller.abort();
+  }
 }

@@ -1,4 +1,6 @@
 import 'dotenv/config';
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import cors from 'cors';
 import bcrypt from 'bcrypt';
@@ -78,6 +80,7 @@ async function initDb() {
 interface AuthPayload {
   userId: number;
   account: string;
+  exp: number;
 }
 
 interface AuthenticatedRequest extends Request {
@@ -188,12 +191,49 @@ app.get('/api/data', authMiddleware, async (req: AuthenticatedRequest, res) => {
       res.status(404).json({ message: '用户不存在', code: 'USER_NOT_FOUND' });
       return;
     }
-    const data = users[0].data_json ? JSON.parse(users[0].data_json) : null;
-    res.json({ data });
+    const raw = users[0].data_json;
+    const version = cloudVersion(raw);
+    res.set('Cache-Control', 'no-store');
+    if (req.query.version === version) {
+      res.json({ unchanged: true, version });
+      return;
+    }
+    res.json({ data: raw ? JSON.parse(raw) : null, version });
   } catch (err) {
     console.error('拉取数据失败', err);
     res.status(500).json({ message: '服务器内部错误', code: 'INTERNAL_ERROR' });
   }
+});
+
+const listeners = new Map<number, Set<Response>>();
+
+function cloudVersion(raw: string | null) {
+  return createHash('sha256').update(raw ?? '').digest('hex');
+}
+
+app.get('/api/data/events', authMiddleware, (req: AuthenticatedRequest, res) => {
+  const { userId, exp } = req.auth!;
+  let accountListeners = listeners.get(userId);
+  if (!accountListeners) {
+    accountListeners = new Set();
+    listeners.set(userId, accountListeners);
+  }
+  accountListeners.add(res);
+  res.set({
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache, no-transform',
+    'X-Accel-Buffering': 'no',
+  });
+  const heartbeat = setInterval(() => res.write(': heartbeat\n\n'), 20_000);
+  const lifetime = Math.max(0, Math.min(60 * 60 * 1000, exp * 1000 - Date.now()));
+  const expires = setTimeout(() => res.end(), lifetime);
+  res.on('close', () => {
+    clearInterval(heartbeat);
+    clearTimeout(expires);
+    accountListeners.delete(res);
+    if (accountListeners.size === 0) listeners.delete(userId);
+  });
+  res.write('event: ready\ndata: {}\n\n');
 });
 
 app.post('/api/data', authMiddleware, async (req: AuthenticatedRequest, res) => {
@@ -205,6 +245,8 @@ app.post('/api/data', authMiddleware, async (req: AuthenticatedRequest, res) => 
   try {
     const connection = await pool.getConnection();
     let merged: ReturnType<typeof mergeCloudData>;
+    let version: string;
+    let changed: boolean;
     try {
       await connection.beginTransaction();
       const [users] = await connection.execute<(mysql.RowDataPacket & { data_json: string | null })[]>(
@@ -216,12 +258,18 @@ app.post('/api/data', authMiddleware, async (req: AuthenticatedRequest, res) => 
         res.status(404).json({ message: '用户不存在', code: 'USER_NOT_FOUND' });
         return;
       }
-      const cloud = cloudDataSchema.parse(JSON.parse(users[0].data_json ?? 'null') ?? {});
-      merged = mergeCloudData(cloud, uploaded.data);
-      await connection.execute(
-        'UPDATE users SET data_json = ? WHERE id = ?',
-        [JSON.stringify(merged), req.auth!.userId],
-      );
+      const raw = users[0].data_json;
+      const previous = JSON.parse(raw ?? 'null');
+      merged = mergeCloudData(cloudDataSchema.parse(previous ?? {}), uploaded.data);
+      const serialized = JSON.stringify(merged);
+      changed = !isDeepStrictEqual(previous, JSON.parse(serialized));
+      version = cloudVersion(changed ? serialized : raw);
+      if (changed) {
+        await connection.execute(
+          'UPDATE users SET data_json = ? WHERE id = ?',
+          [serialized, req.auth!.userId],
+        );
+      }
       await connection.commit();
     } catch (err) {
       await connection.rollback();
@@ -229,7 +277,12 @@ app.post('/api/data', authMiddleware, async (req: AuthenticatedRequest, res) => 
     } finally {
       connection.release();
     }
-    res.json({ ok: true, data: merged });
+    if (changed) {
+      for (const listener of listeners.get(req.auth!.userId) ?? []) {
+        if (!listener.write('event: changed\ndata: {}\n\n')) listener.destroy();
+      }
+    }
+    res.json({ ok: true, data: merged, version });
   } catch (err) {
     console.error('保存数据失败', err);
     res.status(500).json({ message: '服务器内部错误', code: 'INTERNAL_ERROR' });

@@ -1,4 +1,4 @@
-const AUTH_KEY = 'work-encourager-auth-v1';
+export const AUTH_KEY = 'work-encourager-auth-v1';
 
 export interface AuthInfo {
   token: string;

@@ -28,6 +28,8 @@ interface SettingsModalProps {
   syncing: 'sync' | 'restore' | null;
   pending: boolean;
   lastSync: LocalAppState['lastSync'];
+  syncError: string;
+  expired: boolean;
   onClose: () => void;
 }
 
@@ -47,6 +49,8 @@ export function SettingsModal({
   syncing,
   pending,
   lastSync,
+  syncError,
+  expired,
   onClose,
 }: SettingsModalProps) {
   const [changes, setChanges] = useState<Partial<Settings>>({});
@@ -263,12 +267,12 @@ export function SettingsModal({
             <h3>云端同步</h3>
             <p className="field-help">
               {auth
-                ? `${auth.username}（${auth.account}） · 同步会合并本机和云端的数据，并保存到两端。`
-                : '在其他设备登录同一账号后，点击「立即同步」即可合并记录。'}
+                ? `${auth.username}（${auth.account}） · 同账号在线设备会自动同步，离线修改会在恢复联网后补传。`
+                : '登录后，同账号在线设备会自动同步。'}
             </p>
           </div>
           <div className="sync-status" role="status">
-            <strong>{syncing ? '处理中…' : pending ? '待同步' : '本机已同步'}</strong>
+            <strong>{expired ? '登录已失效' : syncing ? '处理中…' : pending ? '待同步' : lastSync ? '本机已同步' : '尚未同步'}</strong>
             <span>
               上次同步成功时间{!auth && lastSync ? `（${lastSync.account}）` : ''}：
               {lastSyncDate
@@ -276,8 +280,9 @@ export function SettingsModal({
                 : '暂无'}
             </span>
           </div>
+          {syncError && <p className="field-help" role="status">{syncError}</p>}
           <div className="backup-actions">
-            {auth ? (
+            {auth && !expired ? (
               <>
                 <button
                   type="button"
@@ -298,11 +303,11 @@ export function SettingsModal({
               </>
             ) : (
               <button type="button" className="button primary" onClick={onLogin}>
-                <LogIn size={17} aria-hidden="true" /> 登录以启用云端同步
+                <LogIn size={17} aria-hidden="true" /> {expired ? '重新登录' : '登录以启用云端同步'}
               </button>
             )}
           </div>
-          {auth && <p className="field-help">从云端恢复会覆盖本机数据，操作前需要确认。</p>}
+          {auth && !expired && <p className="field-help">从云端恢复会覆盖本机数据，操作前需要确认。</p>}
         </section>
 
         <section className="form-section data-backup-section">

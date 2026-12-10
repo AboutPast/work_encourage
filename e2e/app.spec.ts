@@ -1,6 +1,10 @@
 import { expect, test } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 
+test.beforeEach(async ({ page }) => {
+  await page.route('**/api/**', (route) => route.fulfill({ status: 503 }));
+});
+
 async function openAtWorkday(page: import('@playwright/test').Page) {
   await page.clock.install({ time: new Date(2026, 10, 4, 16, 18, 34) });
   await page.goto('/');
@@ -487,6 +491,7 @@ test('logging out requires confirmation', async ({ page }) => {
 });
 
 test('manual sync writes merged records locally and persists sync status', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'onLine', { value: false }));
   await openAtWorkday(page);
   await page.evaluate(() => {
     localStorage.setItem('work-encourager-auth-v1', JSON.stringify({
@@ -548,6 +553,7 @@ test('manual sync writes merged records locally and persists sync status', async
 
 test('manual sync preserves edits made while the response is in flight', async ({ page }) => {
   await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'onLine', { value: false });
     localStorage.setItem('work-encourager-auth-v1', JSON.stringify({
       token: 'test-token', username: '测试用户', account: 'test',
     }));
@@ -577,6 +583,7 @@ test('manual sync preserves edits made while the response is in flight', async (
 
 test('cloud failures explain retry, missing backup and expired login', async ({ page }) => {
   await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'onLine', { value: false });
     localStorage.setItem('work-encourager-auth-v1', JSON.stringify({
       token: 'test-token', username: '测试用户', account: 'test',
     }));
@@ -601,7 +608,7 @@ test('cloud failures explain retry, missing backup and expired login', async ({ 
 
   await sync.click();
   const syncFailure = page.getByRole('dialog', { name: '同步失败' });
-  await expect(syncFailure).toContainText('恢复连接后重试');
+  await expect(syncFailure).toContainText('恢复连接后会自动重试');
   await expect(syncFailure.getByRole('button', { name: '重试' })).toBeVisible();
   await syncFailure.getByRole('button', { name: '确定' }).click();
 
@@ -619,7 +626,136 @@ test('cloud failures explain retry, missing backup and expired login', async ({ 
   await expect(syncFailure).toContainText('登录已失效');
   await syncFailure.getByRole('button', { name: '重新登录' }).click();
   await expect(page.getByRole('dialog', { name: '登录到云端' })).toBeVisible();
-  expect(await page.evaluate(() => localStorage.getItem('work-encourager-auth-v1'))).toBeNull();
+});
+
+test('offline edits persist across reload and an in-flight upload leaves newer edits pending', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+    localStorage.setItem('work-encourager-auth-v1', JSON.stringify({
+      token: 'offline-token', username: '测试用户', account: 'offline',
+    }));
+  });
+  let finishUpload!: () => void;
+  const firstResponse = new Promise<void>((resolve) => { finishUpload = resolve; });
+  const uploads: number[] = [];
+  await page.route('**/api/data', async (route) => {
+    const { data } = route.request().postDataJSON();
+    uploads.push(data.settings.monthlySalary);
+    if (uploads.length === 1) await firstResponse;
+    await route.fulfill({ json: { ok: true, data, version: String(uploads.length) } });
+  });
+  async function editSalary(value: string) {
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '排班与薪资设置' });
+    await dialog.getByLabel('固定月薪（元）').fill(value);
+    await dialog.getByRole('button', { name: '保存并重新计算' }).click();
+  }
+  await openAtWorkday(page);
+  await editSalary('22000');
+  await page.reload();
+  expect(uploads).toEqual([]);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'onLine', { value: true });
+    window.dispatchEvent(new Event('online'));
+  });
+  await expect.poll(() => uploads).toEqual([22000]);
+  await editSalary('23000');
+  finishUpload();
+  await expect.poll(() => uploads).toEqual([22000, 23000]);
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await expect(page.locator('.sync-status')).toContainText('本机已同步');
+  await expect(page.getByLabel('固定月薪（元）')).toHaveValue('23000');
+  await expect(page.getByRole('dialog', { name: '同步成功' })).toBeHidden();
+});
+
+test('a cloud notification pulls a newer version without posting an upload', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('work-encourager-auth-v1', JSON.stringify({
+      token: 'receiver-token', username: '在线设备', account: 'receiver',
+    }));
+  });
+  let sendNotification!: () => void;
+  const notification = new Promise<void>((resolve) => { sendNotification = resolve; });
+  await page.route('**/api/data/events', async (route) => {
+    expect(route.request().headers().authorization).toBe('Bearer receiver-token');
+    await notification;
+    await route.fulfill({ contentType: 'text/event-stream', body: 'event: changed\ndata: {}\n\n' });
+  });
+  const methods: string[] = [];
+  await page.route(/\/api\/data(?:\?version=\w+)?$/, async (route) => {
+    methods.push(route.request().method());
+    const data = methods.length === 1 ? null : {
+      expenses: [{ id: 'remote', date: '2026-11-04', amount: 42, category: 'food', note: '另一台设备新增' }],
+    };
+    await route.fulfill({ json: { data, version: String(methods.length) } });
+  });
+  await openAtWorkday(page);
+  await expect.poll(() => methods).toEqual(['GET']);
+  await page.locator('.desktop-nav').getByRole('button', { name: '记账' }).click();
+  sendNotification();
+  await expect(page.getByText('另一台设备新增')).toBeVisible();
+  expect(methods).toEqual(['GET', 'GET']);
+});
+
+test('automatic sync checks the latest version after an hour without a notification', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('work-encourager-auth-v1', JSON.stringify({
+      token: 'hourly-token', username: '测试用户', account: 'hourly',
+    }));
+  });
+  const checks: Array<string | null> = [];
+  await page.route(/\/api\/data(?:\?version=\w+)?$/, async (route) => {
+    expect(route.request().method()).toBe('GET');
+    const version = new URL(route.request().url()).searchParams.get('version');
+    checks.push(version);
+    await route.fulfill({ json: version ? { unchanged: true, version } : { data: null, version: 'first' } });
+  });
+  await openAtWorkday(page);
+  await expect.poll(() => checks).toEqual([null]);
+  await page.clock.fastForward(60 * 60 * 1000);
+  await expect.poll(() => checks).toEqual([null, 'first']);
+});
+
+test('switching accounts keeps offline changes with their original account', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'onLine', { value: false });
+    localStorage.setItem('work-encourager-auth-v1', JSON.stringify({
+      token: 'original-token', username: '原账号', account: 'original',
+    }));
+    localStorage.setItem('work-encourager-v1', JSON.stringify({
+      settings: { monthlySalary: 23000 },
+      cloudSync: { account: 'original', at: 100, pending: true },
+    }));
+  });
+  await page.route('**/api/auth/login', async (route) => {
+    const { account } = route.request().postDataJSON();
+    await route.fulfill({ json: { account, token: `${account}-new-token`, username: account } });
+  });
+  await openAtWorkday(page);
+  async function logout(username: string) {
+    await page.getByRole('button', { name: username, exact: true }).click();
+    await page.getByRole('button', { name: '确认退出' }).click();
+  }
+  async function login(account: string) {
+    await page.getByRole('button', { name: '登录', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '登录到云端' });
+    await dialog.getByLabel('登录账号').fill(account);
+    await dialog.getByLabel('密码').fill('test-password');
+    await dialog.getByRole('button', { name: '登录', exact: true }).click();
+    await expect(dialog).toBeHidden();
+  }
+  async function expectSalary(value: string) {
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    await expect(page.getByLabel('固定月薪（元）')).toHaveValue(value);
+    await page.getByRole('button', { name: '关闭弹窗' }).click();
+  }
+  await logout('原账号');
+  await login('other');
+  await expectSalary('15000');
+  await logout('other');
+  await login('original');
+  await expectSalary('23000');
+  await expect(page.locator('.sync-button')).toContainText('待同步');
 });
 
 test('ledger creates records when randomUUID is unavailable on insecure HTTP', async ({ page }) => {

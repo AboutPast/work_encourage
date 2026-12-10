@@ -15,6 +15,7 @@ import {
 import { createId } from './id';
 
 const STORAGE_KEY = 'work-encourager-v1';
+const STORAGE_OWNER_KEY = `${STORAGE_KEY}:owner`;
 const exceptionTypes: ExceptionType[] = ['leave', 'rest', 'extra_work', 'overtime', 'business_trip'];
 const workModes: WorkMode[] = ['double', 'single', 'alternate'];
 
@@ -204,13 +205,14 @@ export function normalizeAppData(value: unknown): AppData {
 
 export interface LocalAppState {
   data: AppData;
-  lastSync?: { account: string; at: number };
-  pending: boolean;
+  lastSync?: { account: string; at: number; version?: string };
+  revision: number;
+  syncedRevision: number;
 }
 
-export function readStoredAppState(): string | null {
+export function readStoredAppState(key: string): string | null {
   try {
-    return localStorage.getItem(STORAGE_KEY);
+    return localStorage.getItem(key);
   } catch {
     return null;
   }
@@ -221,23 +223,52 @@ export function loadAppState(raw: string | null): LocalAppState {
     const saved = asRecord(raw ? JSON.parse(raw) : null);
     const sync = asRecord(saved.cloudSync);
     const lastSync = typeof sync.account === 'string' && syncTimestamp(sync.at)
-      ? { account: sync.account, at: sync.at }
+      ? { account: sync.account, at: sync.at, version: validString(sync.version) || undefined }
       : undefined;
-    return { data: normalizeAppData(saved), lastSync, pending: !lastSync || sync.pending !== false };
+    const data = normalizeAppData(saved);
+    const hasLocalData = data.expenses.length || data.incomes.length || data.exceptions.length
+      || data.settingsUpdatedAt || data.deletedRecords
+      || JSON.stringify(data.settings) !== JSON.stringify(defaultData.settings);
+    const revision = syncTimestamp(sync.revision) ? sync.revision
+      : Number(sync.pending === true || (!lastSync && !!hasLocalData));
+    const syncedRevision = syncTimestamp(sync.syncedRevision) && sync.syncedRevision <= revision
+      ? sync.syncedRevision
+      : (lastSync && sync.pending === false && sync.revision === undefined ? revision : 0);
+    return { data, lastSync, revision, syncedRevision };
   } catch {
-    return { data: freshDefaultData(), pending: true };
+    return { data: freshDefaultData(), revision: 0, syncedRevision: 0 };
   }
 }
 
-export function saveAppState({ data, lastSync, pending }: LocalAppState): string | null {
+export function saveAppState(key: string, { data, lastSync, revision, syncedRevision }: LocalAppState): string | null {
   try {
     const serialized = JSON.stringify({
       ...data,
-      cloudSync: lastSync ? { ...lastSync, pending } : undefined,
+      cloudSync: { ...lastSync, revision, syncedRevision },
     });
-    localStorage.setItem(STORAGE_KEY, serialized);
+    localStorage.setItem(key, serialized);
     return serialized;
   } catch {
     return null;
   }
+}
+
+export function openAppStorage(account?: string) {
+  const legacyRaw = readStoredAppState(STORAGE_KEY);
+  const legacy = loadAppState(legacyRaw);
+  const owner = readStoredAppState(STORAGE_OWNER_KEY) ?? legacy.lastSync?.account;
+  const key = account ? `${STORAGE_KEY}:account:${encodeURIComponent(account)}` : `${STORAGE_KEY}:guest`;
+  const raw = readStoredAppState(key);
+  if (raw !== null || (owner && owner !== account)) {
+    return { key, raw, local: loadAppState(raw) };
+  }
+  if (account && !owner) {
+    try {
+      // Keep the original snapshot in place so assigning it to an account does not duplicate it.
+      localStorage.setItem(STORAGE_OWNER_KEY, account);
+    } catch {
+      return { key, raw, local: legacy };
+    }
+  }
+  return { key: STORAGE_KEY, raw: legacyRaw, local: legacy };
 }

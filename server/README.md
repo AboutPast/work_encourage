@@ -52,8 +52,9 @@ npm start
 |------|------|------|
 | POST | `/api/auth/register` | 注册 { username, account, password } |
 | POST | `/api/auth/login` | 登录 { account, password } |
-| GET | `/api/data` | 获取当前用户的云端 JSON 数据 |
-| POST | `/api/data` | 合并并保存当前用户的数据，返回 `{ ok: true, data }`，其中 `data` 为已保存的合并结果 |
+| GET | `/api/data` | 获取当前账号的云端数据和版本。同一版本请求可返回 `unchanged: true` |
+| POST | `/api/data` | 合并并保存当前账号的数据，返回 `{ ok: true, data, version }` |
+| GET | `/api/data/events` | 建立当前账号的 SSE 连接，接收就绪和数据变更通知 |
 | GET | `/api/health` | 健康检查 |
 
 登录和同步需要在请求头中携带 `Authorization: Bearer <token>`。
@@ -104,7 +105,17 @@ location /api/ {
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
+
+location = /api/data/events {
+    proxy_pass http://127.0.0.1:3001;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+    proxy_read_timeout 60s;
+}
 ```
+
+SSE 只发送通知，客户端据此读取新版本。当前后端使用单个 Node 进程分发通知。重新连接后客户端会检查数据库中的最新版本。
 
 将 `https://salary.aboutpast.cloud` 加入服务器 `.env` 的 `ALLOWED_ORIGINS`。如需支持 Android APK，同时允许 `https://localhost`。修改后重启 Node 服务。发布前验证以下命令返回 `{"ok":true}`。
 
@@ -118,3 +129,9 @@ curl -fsS https://salary.aboutpast.cloud/api/health
 - 生产环境必须启用 HTTPS；
 - 数据库 root 密码应改为强密码，并限制访问 IP；
 - 建议为应用单独创建一个 MySQL 用户，而非使用 root。
+
+## 连接
+公网ip:43.136.18.145
+端口：22
+私钥地址：D:\gpt.pem
+用户名：ubuntu  

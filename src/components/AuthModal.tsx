@@ -64,8 +64,8 @@ export function AuthModal({ onClose, onLogin }: AuthModalProps) {
     <Modal
       title={mode === 'login' ? '登录到云端' : '注册云端账号'}
       description={mode === 'login'
-        ? '登录后，点击「立即同步」合并本机和云端记录。'
-        : '注册后，点击「立即同步」将本机记录保存到云端。'}
+        ? '登录后会自动合并本机与云端记录。'
+        : '注册并登录后，本机记录会自动同步到云端。'}
       onClose={onClose}
     >
       <form onSubmit={submit} className="auth-form">

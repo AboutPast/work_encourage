@@ -84,6 +84,31 @@ npm run android:pack-update -- 1
 
 发布 APK 时，在版本记录的 `## Android <versionName>` 标题下写入更新说明。在 Android 更新目录上传 `<versionName>/work-encourager-<versionName>.apk`，再用 `npm run android:pack-update -- --apk` 生成 `work/android-updates/latest-apk.json`。确认 APK 下载可用后，把签名清单发布到服务器的 `app-updates/android/latest-apk.json`。已支持 APK 检查的客户端会在下次检查时提示用户。
 
+#### 排查「检查更新失败」
+
+某个 APK 版本还没有热更新包时，`<versionName>/latest.json` 返回 HTTP `404`。Android WebView 从 `https://localhost` 请求清单，`404` 响应也必须带上 `Access-Control-Allow-Origin: https://localhost`。如果站点把 `404` 转到通用错误页，更新目录配置里的跨域响应头可能丢失，App 就会提示「检查更新失败」。
+
+在站点的 `proxy/android-app-updates.conf` 中，为 `/app-updates/android/` 的 `location` 添加 `error_page 404 = @android_updates_not_found;`。在同一个 `server` 块中添加专用的错误响应，并保留更新目录原有的跨域响应头。
+
+```nginx
+location @android_updates_not_found {
+    default_type application/json;
+    add_header Access-Control-Allow-Origin "https://localhost" always;
+    add_header Cache-Control "no-store" always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    return 404 '{"message":"Not found"}';
+}
+```
+
+用 `openresty -t` 验证配置并重载，再带 Android 的 `Origin` 请求两种清单。下面用已有热更新的 `1.2.3` 和一个未发布的版本 `0.0.0` 验证 `200` 和 `404`，两种响应都应带上跨域响应头。
+
+```bash
+curl -sS -D - -o /dev/null -H 'Origin: https://localhost' https://salary.aboutpast.cloud/app-updates/android/1.2.3/latest.json
+curl -sS -D - -o /dev/null -H 'Origin: https://localhost' https://salary.aboutpast.cloud/app-updates/android/0.0.0/latest.json
+```
+
+服务器修复后，用户可直接在 App 设置中再点一次「检查更新」，无需重装。已安装最新 APK 且该版本没有热更新包时，应显示「当前已是最新版本」。
+
 ## 数据库
 
 已提供 `database/init.sql`，可直接在 MySQL 中执行：
