@@ -1,4 +1,3 @@
-import { Capacitor } from '@capacitor/core';
 import {
   ArrowRight,
   Calculator,
@@ -32,7 +31,7 @@ export function Dashboard({ data, now, visible, onTogglePrivacy, onOpenConverter
   const summary = getWorkSummary(settings, exceptions, now);
 
   return (
-    <main className={`page dashboard${Capacitor.getPlatform() === 'android' ? ' dashboard-android' : ''}`} id="main-content">
+    <main className="page dashboard" id="main-content">
       <div className="today-bar">
         <div className="date-display">
           <CalendarDays size={18} aria-hidden="true" />
@@ -146,23 +145,27 @@ export function Dashboard({ data, now, visible, onTogglePrivacy, onOpenConverter
           </div>
         </article>
       </section>
-      <button type="button" className="calendar-shortcut converter-shortcut" onClick={onOpenConverter}>
-        <Calculator size={20} aria-hidden="true" />
-        <span>
-          <strong>喜欢的东西，需要工作多久才能买到？</strong>
-          <small>输入价格，按你的工资和排班换算工作时间</small>
-        </span>
-        <ArrowRight size={19} aria-hidden="true" />
-      </button>
+      <div className="dashboard-shortcuts">
+        <button type="button" className="calendar-shortcut converter-shortcut" onClick={onOpenConverter}>
+          <Calculator size={20} aria-hidden="true" />
+          <span>
+            <strong className="shortcut-label-compact">工时换算</strong>
+            <strong className="shortcut-label-full">喜欢的东西，需要工作多久才能买到？</strong>
+            <small>输入价格，按你的工资和排班换算工作时间</small>
+          </span>
+          <ArrowRight size={19} aria-hidden="true" />
+        </button>
 
-      <button type="button" className="calendar-shortcut" onClick={onOpenCalendar}>
-        <CalendarDays size={20} aria-hidden="true" />
-        <span>
-          <strong>今天有请假、调休或加班？</strong>
-          <small>去日历按时段调整，统计结果会自动更新</small>
-        </span>
-        <ArrowRight size={19} aria-hidden="true" />
-      </button>
+        <button type="button" className="calendar-shortcut" onClick={onOpenCalendar}>
+          <CalendarDays size={20} aria-hidden="true" />
+          <span>
+            <strong className="shortcut-label-compact">排班调整</strong>
+            <strong className="shortcut-label-full">今天有请假、调休或加班？</strong>
+            <small>去日历按时段调整，统计结果会自动更新</small>
+          </span>
+          <ArrowRight size={19} aria-hidden="true" />
+        </button>
+      </div>
     </main>
   );
 }

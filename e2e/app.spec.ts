@@ -805,6 +805,82 @@ test('mobile layout stays within the viewport and bottom navigation works', asyn
   await page.screenshot({ path: 'artifacts/converter-mobile.png', fullPage: true });
 });
 
+test('layout adapts to a narrow pane, landscape and the desktop navigation breakpoint', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('work-encourager-auth-v1', JSON.stringify({
+      token: 'responsive-test',
+      account: 'responsive-test',
+      username: '很长的测试用户名'.repeat(10),
+    }));
+  });
+  await page.setViewportSize({ width: 320, height: 650 });
+  await openAtWorkday(page);
+  const metrics = page.locator('.earning-metrics');
+  const progress = metrics.locator('.progress-metric');
+  await expect(metrics).toHaveCSS('grid-template-columns', /^\S+ \S+$/);
+  await expect(progress).toHaveCSS('grid-column', '1 / -1');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(metrics).toHaveCSS('grid-template-columns', /^\S+ \S+ \S+$/);
+  await page.setViewportSize({ width: 844, height: 390 });
+  const mobileNav = page.locator('.mobile-nav');
+  await expect(mobileNav).toBeVisible();
+  await expect(mobileNav.getByRole('button', { name: '记账' })).toHaveCSS('flex-direction', 'row');
+  await mobileNav.getByRole('button', { name: '记账' }).click();
+
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: '排班与薪资设置' });
+  await expect(settings).toBeInViewport({ ratio: 1 });
+  await settings.getByRole('button', { name: '保存并重新计算' }).click();
+  await expect(settings).toHaveCount(0);
+
+  await page.setViewportSize({ width: 1001, height: 700 });
+  await expect(page.locator('.desktop-nav')).toBeVisible();
+  await expect(mobileNav).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1001);
+});
+
+test.describe('touch layout', () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test('keeps phone dashboards on one screen and lets settings scroll', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 });
+    await openAtWorkday(page);
+    await page.getByRole('button', { name: '显示所有金额' }).first().click();
+
+    const phoneViewports = [
+      { width: 320, height: 568 },
+      { width: 360, height: 640 },
+      { width: 390, height: 780 },
+      { width: 640, height: 360 },
+      { width: 844, height: 390 },
+    ];
+    for (const viewport of phoneViewports) {
+      await page.setViewportSize(viewport);
+      const shortcuts = page.locator('.dashboard-shortcuts');
+      const navigation = page.locator('.mobile-nav');
+      await expect(shortcuts).toBeInViewport({ ratio: 1 });
+      const shortcutBox = await shortcuts.boundingBox();
+      const navigationBox = await navigation.boundingBox();
+      expect(shortcutBox!.y + shortcutBox!.height).toBeLessThanOrEqual(navigationBox!.y);
+      const span = await page.evaluate(() => {
+        const root = document.documentElement;
+        return { width: root.scrollWidth - root.clientWidth, height: root.scrollHeight - root.clientHeight };
+      });
+      expect(span).toEqual({ width: 0, height: 0 });
+    }
+
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: '排班与薪资设置' });
+    const panel = settings.locator('.modal-panel');
+    await expect(panel).toHaveCSS('scrollbar-width', 'none');
+    await settings.getByRole('button', { name: '保存并重新计算' }).scrollIntoViewIfNeeded();
+    expect(await panel.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+    await settings.getByRole('button', { name: '保存并重新计算' }).click();
+    await expect(settings).toHaveCount(0);
+  });
+});
+
 test('mouse wheel over the amount input does not silently change it', async ({ page }) => {
   await openAtWorkday(page);
   await page.locator('.desktop-nav').getByRole('button', { name: '记账' }).click();

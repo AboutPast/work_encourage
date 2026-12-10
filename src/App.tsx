@@ -249,13 +249,14 @@ export default function App() {
                 type="button"
                 className="settings-button"
                 aria-haspopup="dialog"
+                aria-label={auth.username}
                 onClick={() => setLogoutOpen(true)}
                 title={`已登录：${auth.username}，点击打开退出确认`}
               >
                 <User size={18} aria-hidden="true" /> <span>{auth.username}</span>
               </button>
             ) : (
-              <button type="button" className="settings-button" onClick={() => setAuthOpen(true)}>
+              <button type="button" className="settings-button" aria-label="登录" onClick={() => setAuthOpen(true)}>
                 <LogIn size={18} aria-hidden="true" /> <span>登录</span>
               </button>
             )}
