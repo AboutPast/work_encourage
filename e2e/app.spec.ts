@@ -1,0 +1,620 @@
+import { expect, test } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+
+async function openAtWorkday(page: import('@playwright/test').Page) {
+  await page.clock.install({ time: new Date(2026, 10, 4, 16, 18, 34) });
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: '今日已赚' })).toBeVisible();
+}
+
+test('dashboard protects amounts and reveals them on demand', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await openAtWorkday(page);
+
+  await expect(page.locator('.hero-amount')).toHaveText('¥ ****');
+  await expect(page.getByText('下午上班中')).toBeVisible();
+  await page.getByRole('button', { name: '显示所有金额' }).first().click();
+  await expect(page.locator('.hero-amount')).not.toHaveText('¥ ****');
+  await expect(page.locator('.hero-amount')).toContainText('¥');
+  await page.screenshot({ path: 'artifacts/dashboard-desktop.png', fullPage: true });
+  expect(errors).toEqual([]);
+});
+
+test('settings save salary and schedule changes', async ({ page }) => {
+  await openAtWorkday(page);
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.getByLabel('固定月薪（元）').fill('16000');
+  await page.getByLabel('午休时间计入薪资').uncheck();
+  await page.getByRole('radio', { name: '单休 周一至周六' }).check();
+  await page.getByRole('button', { name: '保存并重新计算' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await expect(page.getByLabel('固定月薪（元）')).toHaveValue('16000');
+  await expect(page.getByLabel('午休时间计入薪资')).not.toBeChecked();
+  await expect(page.getByRole('radio', { name: '单休 周一至周六' })).toBeChecked();
+});
+
+test('calendar adds, edits and deletes a timed overtime record', async ({ page }) => {
+  await openAtWorkday(page);
+  await page.locator('.desktop-nav').getByRole('button', { name: '日历' }).click();
+  await expect(page.getByRole('button', { name: '添加记录', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: '排班', exact: true }).click();
+  await page.getByRole('button', { name: '添加当日调整', exact: true }).click();
+  await page.getByLabel('记录类型').selectOption('overtime');
+  await page.getByLabel('开始时间').fill('19:00');
+  await page.getByLabel('结束时间').fill('21:00');
+  await page.getByLabel('加班倍率').fill('2');
+  await page.locator('.exception-form').getByRole('button', { name: '添加记录', exact: true }).click();
+
+  await expect(page.locator('.exception-item')).toContainText('加班');
+  await expect(page.locator('.exception-item')).toContainText('19:00 – 21:00');
+  await expect(page.locator('.exception-item')).toContainText('2 倍工资');
+  await page.getByRole('button', { name: '编辑加班记录' }).click();
+  await page.getByLabel('结束时间').fill('21:30');
+  await page.getByRole('button', { name: '保存修改' }).click();
+  await expect(page.locator('.exception-item')).toContainText('19:00 – 21:30');
+  await page.screenshot({ path: 'artifacts/calendar-desktop.png', fullPage: true });
+
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: '删除加班记录' }).click();
+  await expect(page.locator('.exception-item')).toHaveCount(0);
+});
+
+test('calendar switches daily detail panels and manages ledger records', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('work-encourager-v1', JSON.stringify({
+      expenses: [{ id: 'expense', date: '2026-11-03', amount: 22.45, category: 'food', note: '午餐' }],
+      incomes: [{ id: 'income', date: '2026-11-04', amount: 50, category: 'bonus' }],
+      exceptions: [
+        { id: 'leave', date: '2026-11-05', type: 'leave', start: '09:00', end: '18:00', paid: true },
+        { id: 'rest', date: '2026-11-06', type: 'rest', start: '09:00', end: '18:00' },
+      ],
+    }));
+  });
+  await openAtWorkday(page);
+  await page.locator('.desktop-nav').getByRole('button', { name: '日历' }).click();
+  const day = (date: string) => page.getByRole('button', { name: new RegExp('^2026-11-' + date + '，') });
+  const detail = page.getByRole('region', { name: '当日收支' });
+  const schedule = page.getByRole('region', { name: '当日调整' });
+  const ledgerButton = page.getByRole('button', { name: '收支', exact: true });
+  const scheduleButton = page.getByRole('button', { name: '排班', exact: true });
+
+  await expect(day('04')).toHaveCSS('background-color', 'rgb(229, 244, 236)');
+  await expect(day('05')).toHaveClass(/has-records/);
+  await expect(day('06')).toHaveCSS('background-color', 'rgb(240, 242, 243)');
+  await expect(day('08')).toHaveCSS('background-color', 'rgb(240, 242, 243)');
+  await expect(day('08')).not.toHaveClass(/has-records/);
+  expect(await day('03').evaluate((cell) => getComputedStyle(cell, '::after').backgroundColor)).toBe('rgb(37, 99, 235)');
+
+  await expect(ledgerButton).toHaveAttribute('aria-pressed', 'true');
+  await expect(schedule).toBeHidden();
+  await expect(detail).toContainText('奖金');
+  await expect(detail).toContainText('¥ ****');
+  await page.getByRole('button', { name: '显示所有金额' }).click();
+  await detail.getByRole('button', { name: '编辑奖金收入' }).click();
+  let editor = page.getByRole('dialog', { name: '编辑收入' });
+  await editor.getByLabel('收入金额（元）').fill('55.25');
+  await editor.getByRole('button', { name: '保存修改' }).click();
+  await expect(detail).toContainText('收入 ¥ 55.25');
+
+  await day('03').click();
+  await expect(detail).toContainText('午餐');
+  await expect(detail).toContainText('支出 ¥ 22.45');
+  await detail.getByRole('button', { name: '编辑饮食支出' }).click();
+  editor = page.getByRole('dialog', { name: '编辑支出' });
+  await editor.getByLabel('消费日期').fill('2026-11-05');
+  await editor.getByLabel('消费金额（元）').fill('28.75');
+  await editor.getByRole('button', { name: '保存修改' }).click();
+  await expect(day('03')).not.toHaveClass(/has-records/);
+  await expect(day('05')).toHaveAttribute('aria-pressed', 'true');
+  await expect(day('05')).toHaveAccessibleName(/1笔收支记录，1条调整记录/);
+  await expect(detail).toContainText('支出 ¥ 28.75');
+  await scheduleButton.click();
+  await expect(scheduleButton).toHaveAttribute('aria-pressed', 'true');
+  await expect(detail).toBeHidden();
+  await expect(schedule.locator('.exception-item')).toContainText('带薪');
+  await ledgerButton.click();
+  await expect(schedule).toBeHidden();
+
+  await day('03').click();
+  await expect(detail).toContainText('这一天还没有收支记录');
+  await detail.getByRole('button', { name: '记一笔' }).click();
+  editor = page.getByRole('dialog', { name: '记一笔支出' });
+  await expect(editor.getByLabel('消费日期')).toHaveValue('2026-11-03');
+  await editor.getByRole('radio', { name: '收入', exact: true }).check();
+  editor = page.getByRole('dialog', { name: '记一笔收入' });
+  await editor.getByLabel('收入金额（元）').fill('16.5');
+  await editor.getByRole('button', { name: '保存收入' }).click();
+  await expect(detail).toContainText('收入 ¥ 16.50');
+  await expect(day('03')).toHaveAccessibleName(/1笔收支记录/);
+
+  const deleteIncome = detail.getByRole('button', { name: '删除奖金收入' });
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await deleteIncome.click();
+  await expect(detail).toContainText('收入 ¥ 16.50');
+  page.once('dialog', (dialog) => dialog.accept());
+  await deleteIncome.click();
+  await expect(detail).toContainText('这一天还没有收支记录');
+  await expect(day('03')).not.toHaveClass(/has-records/);
+
+  await day('05').click();
+  await page.setViewportSize({ width: 375, height: 812 });
+  const deleteExpense = detail.getByRole('button', { name: '删除饮食支出' });
+  await deleteExpense.scrollIntoViewIfNeeded();
+  await expect(deleteExpense).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.locator('.mobile-nav').getByRole('button', { name: '记账' }).click();
+  await page.getByLabel('查看日期').fill('2026-11-05');
+  await expect(page.locator('.expense-item')).toContainText('28.75');
+});
+
+test('converter turns an item price into work duration', async ({ page }) => {
+  await openAtWorkday(page);
+  await page.locator('.desktop-nav').getByRole('button', { name: '换算' }).click();
+  await expect(page.getByRole('heading', { name: '喜欢的东西，需要工作多久？' })).toBeVisible();
+  await page.getByLabel('物品名称（选填）').fill('降噪耳机');
+  await page.getByLabel('物品价格（元）').fill('800');
+  await expect(page.locator('.purchase-result-content h2')).toHaveText('「降噪耳机」需要');
+  await expect(page.locator('.work-duration')).toContainText('小时');
+  await expect(page.locator('.purchase-result-metrics')).toContainText('预计可以买到');
+  await page.screenshot({ path: 'artifacts/converter-desktop.png', fullPage: true });
+});
+
+test('ledger records expenses and extra income and updates balances', async ({ page }) => {
+  await openAtWorkday(page);
+  await page.locator('.desktop-nav').getByRole('button', { name: '记账' }).click();
+  await expect(page.getByRole('heading', { name: '认真赚钱，记录每笔收支' })).toBeVisible();
+  await expect(page.locator('.balance-card')).toHaveCount(3);
+
+  await page.getByRole('button', { name: '记一笔', exact: true }).click();
+  await page.getByLabel('消费日期').fill('2026-11-04');
+  await page.getByLabel('消费金额（元）').fill('35.50');
+  await page.getByRole('radio', { name: '饮食', exact: true }).check();
+  await page.getByLabel('备注（选填）').fill('晚餐');
+  await page.getByRole('button', { name: '保存支出' }).click();
+
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.expense-item')).toContainText('饮食');
+  await expect(page.locator('.expense-item')).toContainText('晚餐');
+  await page.getByRole('button', { name: '显示所有金额' }).click();
+  await expect(page.locator('.expense-amount')).toContainText('35.50');
+  await expect(page.locator('.balance-card').first()).toContainText('35.50');
+
+  await page.getByRole('button', { name: '编辑饮食支出' }).click();
+  await page.getByLabel('消费金额（元）').fill('40');
+  await page.getByRole('button', { name: '保存修改' }).click();
+  await expect(page.locator('.expense-item.expense .expense-amount')).toContainText('40.00');
+
+  await page.getByRole('button', { name: '记一笔', exact: true }).click();
+  await page.getByRole('radio', { name: '收入', exact: true }).check();
+  await page.getByLabel('收入日期').fill('2026-11-04');
+  await page.getByLabel('收入金额（元）').fill('200');
+  await page.getByRole('radio', { name: '奖金', exact: true }).check();
+  await page.getByLabel('备注（选填）').fill('项目奖金');
+  await page.getByRole('button', { name: '保存收入' }).click();
+  await expect(page.locator('.expense-item.income')).toContainText('项目奖金');
+  await expect(page.locator('.expense-item.income .expense-amount')).toContainText('+¥ 200.00');
+  await expect(page.locator('.balance-card').first()).toContainText('200.00');
+
+  await page.getByRole('button', { name: '编辑奖金收入' }).click();
+  await page.getByLabel('收入金额（元）').fill('250');
+  await expect(page.getByRole('radio', { name: '收入', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: '保存修改' }).click();
+  await expect(page.locator('.expense-item.income .expense-amount')).toContainText('+¥ 250.00');
+  await page.screenshot({ path: 'artifacts/ledger-desktop.png', fullPage: true });
+
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: '删除饮食支出' }).click();
+  await expect(page.locator('.expense-item')).toHaveCount(1);
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: '删除奖金收入' }).click();
+  await expect(page.locator('.expense-item')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '还没有收支记录' })).toBeVisible();
+});
+
+test('ledger only shows records for the selected date', async ({ page }) => {
+  await openAtWorkday(page);
+  await page.locator('.desktop-nav').getByRole('button', { name: '记账' }).click();
+  const datePicker = page.getByLabel('查看日期', { exact: true });
+  await expect(datePicker).toHaveValue('2026-11-04');
+
+  await page.getByRole('button', { name: '记一笔', exact: true }).click();
+  await page.getByLabel('消费金额（元）').fill('35');
+  await page.getByLabel('备注（选填）').fill('今天晚餐');
+  await page.getByRole('button', { name: '保存支出' }).click();
+  await expect(page.locator('.expense-items')).toContainText('今天晚餐');
+
+  await page.getByRole('button', { name: '记一笔', exact: true }).click();
+  await page.getByLabel('消费日期').fill('2026-11-03');
+  await page.getByLabel('消费金额（元）').fill('18');
+  await page.getByLabel('备注（选填）').fill('昨天午餐');
+  await page.getByRole('button', { name: '保存支出' }).click();
+
+  await expect(datePicker).toHaveValue('2026-11-03');
+  await expect(page.locator('.expense-item')).toHaveCount(1);
+  await expect(page.locator('.expense-items')).toContainText('昨天午餐');
+  await expect(page.locator('.expense-items')).not.toContainText('今天晚餐');
+
+  await page.getByRole('button', { name: '回到今天' }).click();
+  await expect(datePicker).toHaveValue('2026-11-04');
+  await expect(page.locator('.expense-item')).toHaveCount(1);
+  await expect(page.locator('.expense-items')).toContainText('今天晚餐');
+  await expect(page.locator('.expense-items')).not.toContainText('昨天午餐');
+
+  await datePicker.fill('2026-11-03');
+  await expect(page.locator('.expense-items')).toContainText('昨天午餐');
+  await expect(page.locator('.expense-items')).not.toContainText('今天晚餐');
+});
+
+test('ledger filters date ranges and totals the records across days', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('work-encourager-v1', JSON.stringify({
+      expenses: [
+        { id: 'a', date: '2026-11-01', amount: 10 },
+        { id: 'b', date: '2026-11-02', amount: 20, createdAt: '2026-11-09T10:00:00.000Z' },
+        { id: 'c', date: '2026-11-08', amount: 30 },
+        { id: 'd', date: '2026-11-30', amount: 40 },
+        { id: 'e', date: '2026-12-01', amount: 500 },
+      ],
+      incomes: [{ id: 'f', date: '2026-11-04', amount: 60 }],
+    }));
+  });
+  await openAtWorkday(page);
+  await page.locator('.desktop-nav').getByRole('button', { name: '记账' }).click();
+  const ledger = page.getByRole('region', { name: '收支明细' });
+  const totals = ledger.getByRole('status');
+  const start = ledger.getByLabel('开始日期');
+  const end = ledger.getByLabel('结束日期');
+  const dayGroups = ledger.getByRole('region', { name: /收支记录/ });
+
+  await ledger.getByRole('button', { name: '本周', exact: true }).click();
+  await expect(start).toHaveValue('2026-11-02');
+  await expect(end).toHaveValue('2026-11-08');
+  await expect(dayGroups).toHaveCount(3);
+  await expect(dayGroups.first()).toHaveAccessibleName('2026-11-08收支记录');
+  await expect(dayGroups.last()).toHaveAccessibleName('2026-11-02收支记录');
+  await expect(totals).toContainText('3 笔记录');
+  await expect(totals).toContainText('¥ ****');
+  await page.getByRole('button', { name: '显示所有金额' }).click();
+  await expect(totals.locator('dd')).toHaveText(['¥ 60.00', '¥ 50.00', '+¥ 10.00']);
+
+  await ledger.getByRole('button', { name: '本月', exact: true }).click();
+  await expect(start).toHaveValue('2026-11-01');
+  await expect(end).toHaveValue('2026-11-30');
+  await expect(totals).toContainText('5 笔记录');
+  await expect(totals.locator('dd')).toHaveText(['¥ 60.00', '¥ 100.00', '−¥ 40.00']);
+
+  await ledger.getByRole('button', { name: '回到今天' }).click();
+  await expect(ledger.getByLabel('查看日期')).toHaveValue('2026-11-04');
+  await ledger.getByRole('button', { name: '选择日期范围' }).click();
+  await end.fill('2026-11-02');
+  await expect(ledger.getByRole('alert')).toHaveText('结束日期不能早于开始日期。');
+  await start.fill('2026-11-01');
+  await expect(totals).toContainText('2 笔记录');
+  await expect(totals.locator('dd')).toHaveText(['¥ 0.00', '¥ 30.00', '−¥ 30.00']);
+  await expect(dayGroups).toHaveCount(2);
+
+  await page.setViewportSize({ width: 375, height: 812 });
+  await end.scrollIntoViewIfNeeded();
+  await expect(end).toBeInViewport({ ratio: 1 });
+  expect(await ledger.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+});
+
+test('ledger pie chart follows the date filter and highlights categories', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('work-encourager-v1', JSON.stringify({
+      expenses: [
+        { id: 'a', date: '2026-11-02', amount: 45, category: 'food' },
+        { id: 'b', date: '2026-11-04', amount: 30, category: 'food' },
+        { id: 'c', date: '2026-11-08', amount: 25, category: 'transport' },
+        { id: 'd', date: '2026-11-09', amount: 200, category: 'digital' },
+      ],
+      incomes: [{ id: 'e', date: '2026-11-02', amount: 180, category: 'bonus' }],
+    }));
+  });
+  await openAtWorkday(page);
+  await page.locator('.desktop-nav').getByRole('button', { name: '记账' }).click();
+  await page.getByRole('button', { name: '本周', exact: true }).click();
+  await page.getByRole('button', { name: '饼状图' }).click();
+  const modal = page.getByRole('dialog', { name: '收支饼状图' });
+  const chart = modal.getByRole('img', { name: '支出类别占比' });
+  const tooltip = modal.getByRole('tooltip');
+  await expect(modal).toContainText('2026-11-02 至 2026-11-08');
+  await expect(modal).toContainText('¥ ****');
+  await modal.getByRole('button', { name: '显示金额' }).click();
+  await expect(modal).toContainText('支出合计 ¥ 100.00');
+  await expect(modal.getByRole('button', { name: /饮食.*75.00/ })).toBeVisible();
+  await expect(modal.getByRole('button', { name: /数码/ })).toHaveCount(0);
+
+  const gradient = await chart.evaluate((element) => getComputedStyle(element).backgroundImage);
+  expect(gradient).toContain('conic-gradient');
+  const box = (await chart.boundingBox())!;
+  const foodPosition = { x: Math.round(box.width * 0.8), y: Math.round(box.height * 0.5) };
+  const food = modal.getByRole('button', { name: /饮食.*75.00/ });
+  const transport = modal.getByRole('button', { name: /交通.*25.00/ });
+  const close = modal.getByRole('button', { name: '关闭弹窗' });
+  await chart.hover({ position: foodPosition });
+  await expect(food).toHaveClass('active');
+  await expect(tooltip).toContainText('饮食');
+  await expect(tooltip).toContainText('¥ 75.00');
+  await chart.click({ position: foodPosition });
+  await close.hover();
+  await expect(food).toHaveAttribute('aria-pressed', 'true');
+  await expect(food).toHaveClass('active');
+  const foodGradient = await chart.evaluate((element) => getComputedStyle(element).backgroundImage);
+
+  await transport.hover();
+  await expect(transport).toHaveClass('active');
+  await expect(transport).toHaveAttribute('aria-pressed', 'false');
+  await expect(tooltip).toContainText('交通');
+  await expect(chart).not.toHaveCSS('background-image', foodGradient);
+  await close.hover();
+  await expect(chart).toHaveCSS('background-image', foodGradient);
+
+  await transport.click();
+  await close.hover();
+  await expect(transport).toHaveAttribute('aria-pressed', 'true');
+  await expect(tooltip).toContainText('交通');
+  await expect(tooltip).toContainText('¥ 25.00');
+  await expect(chart).not.toHaveCSS('background-image', gradient);
+  await transport.click();
+  await close.hover();
+  await expect(tooltip).toBeHidden();
+  await expect(chart).toHaveCSS('background-image', gradient);
+
+  await modal.getByRole('button', { name: '收入', exact: true }).click();
+  await expect(modal).toContainText('收入合计 ¥ 180.00');
+  await expect(modal.getByRole('button', { name: /奖金.*180.00/ })).toBeVisible();
+  await expect(tooltip).toBeHidden();
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await modal.locator('.modal-panel').evaluate((element) => element.scrollWidth === element.clientWidth)).toBe(true);
+
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeHidden();
+  await page.getByRole('button', { name: '回到今天' }).click();
+  await page.getByRole('button', { name: '饼状图' }).click();
+  await expect(modal).toContainText('支出合计 ¥ 30.00');
+  await modal.getByRole('button', { name: '收入', exact: true }).click();
+  await expect(modal).toContainText('所选日期没有收入记录');
+});
+
+test('exports and imports a complete JSON backup with overwrite confirmation', async ({ page }) => {
+  await openAtWorkday(page);
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByLabel('固定月薪（元）').fill('18000');
+  await page.getByRole('button', { name: '保存并重新计算' }).click();
+
+  await page.locator('.desktop-nav').getByRole('button', { name: '记账' }).click();
+  await page.getByRole('button', { name: '记一笔', exact: true }).click();
+  await page.getByLabel('消费金额（元）').fill('66');
+  await page.getByRole('radio', { name: '饮食', exact: true }).check();
+  await page.getByLabel('备注（选填）').fill('备份测试晚餐');
+  await page.getByRole('button', { name: '保存支出' }).click();
+
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  const downloadPromise = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出 JSON' }).click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toMatch(/^上班鼓励器备份-\d{4}-\d{2}-\d{2}\.json$/);
+  const backupPath = await download.path();
+  expect(backupPath).not.toBeNull();
+  const backup = JSON.parse(await readFile(backupPath!, 'utf8'));
+  expect(backup.format).toBe('work-encourager-backup');
+  expect(backup.version).toBe(1);
+  expect(backup.data.settings.monthlySalary).toBe(18000);
+  expect(backup.data.expenses).toHaveLength(1);
+  await expect(page.locator('.transfer-message')).toContainText('已导出');
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByLabel('固定月薪（元）').fill('12000');
+  await page.getByRole('button', { name: '保存并重新计算' }).click();
+  page.once('dialog', (dialog) => {
+    expect(dialog.message()).toContain('覆盖当前设备');
+    void dialog.accept();
+  });
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: '导入 JSON', exact: true }).click();
+  const fileChooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: '选择 JSON 文件', exact: true }).click();
+  await (await fileChooser).setFiles(backupPath!);
+  await expect(page.locator('.app-toast')).toContainText('备份导入成功');
+
+  await page.locator('.desktop-nav').getByRole('button', { name: '记账' }).click();
+  await expect(page.locator('.expense-item')).toContainText('备份测试晚餐');
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await expect(page.getByLabel('固定月薪（元）')).toHaveValue('18000');
+
+  await page.getByRole('button', { name: '导入 JSON', exact: true }).click();
+  const pasteField = page.getByRole('textbox', { name: '粘贴 JSON 数据' });
+  const importPaste = page.getByRole('button', { name: '导入粘贴内容' });
+  await expect(importPaste).toBeDisabled();
+  await pasteField.fill('{');
+  await importPaste.click();
+  await expect(page.locator('.transfer-message')).toContainText('备份内容不是有效的 JSON');
+
+  backup.data.expenses[0].note = '粘贴恢复的晚餐';
+  const json = JSON.stringify(backup, null, 2);
+  await pasteField.fill(json);
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await importPaste.click();
+  await expect(pasteField).toHaveValue(json);
+  await expect(page.locator('.expense-item')).toContainText('备份测试晚餐');
+
+  page.once('dialog', (dialog) => {
+    expect(dialog.message()).toContain('1 条支出');
+    void dialog.accept();
+  });
+  await importPaste.click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.expense-item')).toContainText('粘贴恢复的晚餐');
+});
+
+test('logging out requires confirmation', async ({ page }) => {
+  await openAtWorkday(page);
+  await page.evaluate(() => {
+    localStorage.setItem('work-encourager-auth-v1', JSON.stringify({
+      token: 'test-token', username: '测试用户', account: 'test',
+    }));
+  });
+  await page.reload();
+  const account = page.getByRole('button', { name: '测试用户', exact: true });
+  const confirmLogout = page.getByRole('dialog', { name: '退出登录' });
+
+  await account.click();
+  await expect(confirmLogout).toBeVisible();
+  await confirmLogout.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(account).toBeVisible();
+
+  await account.click();
+  await page.keyboard.press('Escape');
+  await expect(confirmLogout).toBeHidden();
+  await expect(account).toBeVisible();
+
+  await account.click();
+  await confirmLogout.getByRole('button', { name: '确认退出' }).click();
+  await expect(confirmLogout).toBeHidden();
+  await expect(page.locator('.app-toast')).toHaveText('已退出登录。');
+  await expect(page.getByRole('button', { name: '登录', exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('button', { name: '登录', exact: true })).toBeVisible();
+});
+
+test('cloud sync dialogs reflect success, failure and cancelled restore', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('work-encourager-auth-v1', JSON.stringify({
+      token: 'test-token', username: '测试用户', account: 'test',
+    }));
+  });
+  let uploadResponse: object = {};
+  let backup: unknown = null;
+  let restoreRequests = 0;
+  await page.route('**/api/data', async (route) => {
+    if (route.request().method() === 'POST') {
+      if ('ok' in uploadResponse) backup = route.request().postDataJSON().data;
+      await route.fulfill({ json: uploadResponse });
+    } else {
+      restoreRequests++;
+      await route.fulfill({ json: { data: backup } });
+    }
+  });
+
+  await openAtWorkday(page);
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: '排班与薪资设置' });
+  const upload = settings.getByRole('button', { name: '上传到云端' });
+  const restore = settings.getByRole('button', { name: '从云端恢复' });
+
+  await upload.click();
+  const uploadFailure = page.getByRole('dialog', { name: '上传失败' });
+  await expect(uploadFailure).toContainText('请检查网络或联系管理员');
+  await uploadFailure.getByRole('button', { name: '确定' }).click();
+
+  page.once('dialog', (dialog) => dialog.dismiss());
+  await restore.click();
+  await expect(page.getByRole('dialog')).toHaveCount(1);
+  expect(restoreRequests).toBe(0);
+
+  page.once('dialog', (dialog) => dialog.accept());
+  await restore.click();
+  const restoreFailure = page.getByRole('dialog', { name: '恢复失败' });
+  await expect(restoreFailure).toContainText('请检查网络或联系管理员');
+  await restoreFailure.getByRole('button', { name: '确定' }).click();
+  await settings.getByRole('button', { name: '关闭弹窗' }).click();
+
+  uploadResponse = { ok: true };
+  await page.getByRole('button', { name: '上传数据到云端' }).click();
+  await page.getByRole('dialog', { name: '上传成功' }).getByRole('button', { name: '确定' }).click();
+
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: '从云端恢复数据' }).click();
+  await expect(page.getByRole('dialog', { name: '恢复成功' })).toContainText('已从云端恢复数据');
+});
+
+test('ledger creates records when randomUUID is unavailable on insecure HTTP', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(Crypto.prototype, 'randomUUID', {
+      configurable: true,
+      value: undefined,
+    });
+  });
+  await openAtWorkday(page);
+  await page.locator('.desktop-nav').getByRole('button', { name: '记账' }).click();
+  await page.getByRole('button', { name: '记一笔', exact: true }).click();
+  await page.getByLabel('消费金额（元）').fill('18');
+  await page.getByRole('radio', { name: '饮食', exact: true }).check();
+  await page.getByLabel('备注（选填）').fill('HTTP 新增测试');
+  await page.getByRole('button', { name: '保存支出' }).click();
+  await expect(page.locator('.expense-item')).toContainText('HTTP 新增测试');
+});
+
+test('mobile layout stays within the viewport and bottom navigation works', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await openAtWorkday(page);
+  await expect(page.locator('.mobile-nav')).toBeVisible();
+  const fits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  expect(fits).toBe(true);
+  await page.screenshot({ path: 'artifacts/dashboard-mobile.png', fullPage: true });
+  await page.locator('.mobile-nav').getByRole('button', { name: '日历' }).click();
+  await expect(page.getByRole('heading', { name: '日历与时段调整' })).toBeVisible();
+  await expect(page.locator('.day-panel')).toBeVisible();
+
+  await page.locator('.mobile-nav').getByRole('button', { name: '记账' }).click();
+  await page.getByRole('button', { name: '记一笔', exact: true }).click();
+  await page.getByLabel('消费金额（元）').fill('28');
+  await page.getByRole('radio', { name: '交通', exact: true }).check();
+  await page.getByLabel('备注（选填）').fill('地铁通勤');
+  await page.getByRole('button', { name: '保存支出' }).click();
+  await expect(page.locator('.expense-item')).toContainText('地铁通勤');
+  const ledgerFits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  expect(ledgerFits).toBe(true);
+  await page.screenshot({ path: 'artifacts/ledger-mobile.png', fullPage: true });
+
+  await page.locator('.mobile-nav').getByRole('button', { name: '换算' }).click();
+  await page.getByLabel('物品价格（元）').fill('99');
+  await expect(page.locator('.work-duration')).toBeVisible();
+  const converterFits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  expect(converterFits).toBe(true);
+  await page.screenshot({ path: 'artifacts/converter-mobile.png', fullPage: true });
+});
+
+test('mouse wheel over the amount input does not silently change it', async ({ page }) => {
+  await openAtWorkday(page);
+  await page.locator('.desktop-nav').getByRole('button', { name: '记账' }).click();
+  await page.getByRole('button', { name: '记一笔', exact: true }).click();
+
+  const amount = page.getByLabel('消费金额（元）');
+  await amount.fill('38.7');
+  const box = await amount.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.wheel(0, 100);
+
+  await expect.poll(() => amount.inputValue()).toBe('38.7');
+  await page.getByRole('button', { name: '保存支出' }).click();
+  await page.getByRole('button', { name: '显示所有金额' }).click();
+  await expect(page.locator('.expense-item .expense-amount')).toContainText('38.70');
+});
+
+test('ledger saves cents on the first entry with a decimal keyboard', async ({ page }) => {
+  await openAtWorkday(page);
+  await page.locator('.desktop-nav').getByRole('button', { name: '记账' }).click();
+  await page.getByRole('button', { name: '记一笔', exact: true }).click();
+
+  const amount = page.getByLabel('消费金额（元）');
+  await amount.pressSequentially('22.');
+  await expect(amount).toHaveValue('22.');
+  await amount.pressSequentially('45');
+  await expect(amount).toHaveValue('22.45');
+  await page.getByRole('button', { name: '保存支出' }).click();
+  await page.getByRole('button', { name: '显示所有金额' }).click();
+  await expect(page.locator('.expense-item .expense-amount')).toContainText('22.45');
+
+  await page.getByRole('button', { name: '记一笔', exact: true }).click();
+  await amount.fill('22.456');
+  await page.getByRole('button', { name: '保存支出' }).click();
+  await expect(page.getByRole('alert')).toContainText('最多保留两位小数');
+});

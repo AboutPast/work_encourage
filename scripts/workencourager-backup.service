@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up the Work Encourager website and database
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/local/sbin/backup-workencourager.sh
+TimeoutStartSec=30min
+Nice=10

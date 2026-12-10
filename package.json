@@ -1,0 +1,39 @@
+{
+  "name": "work-encourager",
+  "private": true,
+  "version": "1.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "android:build-web": "tsc -b && vite build --mode android --outDir work/android-dist --emptyOutDir",
+    "android:pack-update": "node scripts/pack-android-update.mjs",
+    "android:sync": "npm run android:build-web && cap sync android",
+    "android:assemble": "npm run android:sync && .\\android\\gradlew.bat -p android :app:assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.6.0",
+    "@capacitor/core": "^8.6.0",
+    "@capacitor/filesystem": "^8.1.5",
+    "@capacitor/share": "^8.0.3",
+    "@capgo/capacitor-updater": "8.54.2",
+    "lucide-react": "^0.468.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.6.0",
+    "@playwright/test": "^1.64.1",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.1",
+    "fflate": "0.8.2",
+    "typescript": "~5.7.2",
+    "vite": "^6.3.5",
+    "vite-plugin-pwa": "^0.21.2",
+    "vitest": "^3.1.2"
+  }
+}
