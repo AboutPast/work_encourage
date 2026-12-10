@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
 const timestamp = z.number().int().positive().safe();
@@ -34,14 +35,18 @@ function mergeRecords(cloud: CloudRecord[], uploaded: CloudRecord[], deletions: 
   }
   for (const entry of [...cloud, ...uploaded]) {
     // Preserve legacy rows without IDs and deduplicate identical copies.
-    const key = entry.id ? `id:${entry.id}` : `legacy:${JSON.stringify(entry)}`;
+    const key = entry.id?.trim() ? `id:${entry.id}` : `legacy:${JSON.stringify(entry)}`;
     const updatedAt = entry.updatedAt ?? 0;
     const deletion = entry.id ? removed.get(entry.id) : undefined;
     if (deletion && deletion.updatedAt >= updatedAt) continue;
     const previous = records.get(key);
     if (!previous || updatedAt > (previous.updatedAt ?? 0)) records.set(key, entry);
   }
-  return { records: [...records.values()], deletions: [...removed.values()] };
+  // Persist IDs for legacy rows before returning the merged data to clients.
+  const saved = [...records.values()].map((entry) => entry.id?.trim()
+    ? entry
+    : { ...entry, id: randomUUID() });
+  return { records: saved, deletions: [...removed.values()] };
 }
 
 export function mergeCloudData(cloud: CloudData, uploaded: CloudData): CloudData {

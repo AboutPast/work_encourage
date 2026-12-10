@@ -11,6 +11,7 @@ const categoryColors = [
 ];
 
 interface CategoryTotal {
+  category: LedgerItem['record']['category'];
   label: string;
   amount: number;
   color: string;
@@ -21,28 +22,29 @@ interface LedgerChartProps {
   dateRange: string;
   visible: boolean;
   onTogglePrivacy: () => void;
+  onSelectCategory: (category: CategoryTotal['category']) => void;
   onClose: () => void;
 }
 
-export function LedgerChart({ items, dateRange, visible, onTogglePrivacy, onClose }: LedgerChartProps) {
+export function LedgerChart({ items, dateRange, visible, onTogglePrivacy, onSelectCategory, onClose }: LedgerChartProps) {
   const [kind, setKind] = useState<LedgerItem['kind']>('expense');
-  const [hovered, setHovered] = useState<string>();
-  const [selected, setSelected] = useState<string>();
+  const [hovered, setHovered] = useState<CategoryTotal['category']>();
   const label = kind === 'expense' ? '支出' : '收入';
 
   const { total, slices } = useMemo(() => {
-    const totals = new Map<string, CategoryTotal>();
+    const totals = new Map<CategoryTotal['category'], CategoryTotal>();
     for (const item of items) {
       if (item.kind !== kind || item.record.amount <= 0 || !Number.isFinite(item.record.amount)) continue;
       const { label } = getItemDetails(item);
-      const category = totals.get(label);
-      if (category) {
-        category.amount += item.record.amount;
+      const category = item.record.category;
+      const previous = totals.get(category);
+      if (previous) {
+        previous.amount += item.record.amount;
       } else {
         const index = item.kind === 'expense'
           ? EXPENSE_CATEGORIES.indexOf(item.record.category)
           : INCOME_CATEGORIES.indexOf(item.record.category);
-        totals.set(label, { label, amount: item.record.amount, color: categoryColors[index] ?? '#697285' });
+        totals.set(category, { category, label, amount: item.record.amount, color: categoryColors[index] ?? '#697285' });
       }
     }
     const categories = [...totals.values()].sort((a, b) => b.amount - a.amount);
@@ -57,7 +59,7 @@ export function LedgerChart({ items, dateRange, visible, onTogglePrivacy, onClos
     return { total, slices };
   }, [items, kind]);
 
-  const active = slices.find((slice) => slice.label === (hovered ?? selected));
+  const active = slices.find((slice) => slice.category === hovered);
   const gradient = slices.map((slice) => {
     const color = active && active !== slice ? `${slice.color}50` : slice.color;
     return `${color} ${slice.start}turn ${slice.end}turn`;
@@ -70,17 +72,12 @@ export function LedgerChart({ items, dateRange, visible, onTogglePrivacy, onClos
     const y = event.clientY - bounds.top - radius;
     if (Math.hypot(x, y) > radius) return;
     const turn = (Math.atan2(x, -y) / (2 * Math.PI) + 1) % 1;
-    return slices.find((slice) => turn >= slice.start && turn < slice.end)?.label;
-  }
-
-  function selectCategory(category: string | undefined) {
-    setSelected((current) => current === category ? undefined : category);
+    return slices.find((slice) => turn >= slice.start && turn < slice.end)?.category;
   }
 
   function switchKind(next: LedgerItem['kind']) {
     setKind(next);
     setHovered(undefined);
-    setSelected(undefined);
   }
 
   return (
@@ -105,7 +102,10 @@ export function LedgerChart({ items, dateRange, visible, onTogglePrivacy, onClos
                 if (event.pointerType !== 'touch') setHovered(categoryAtPointer(event));
               }}
               onPointerLeave={() => setHovered(undefined)}
-              onClick={(event) => selectCategory(categoryAtPointer(event))}
+              onClick={(event) => {
+                const category = categoryAtPointer(event);
+                if (category) onSelectCategory(category);
+              }}
             />
             {active && (
               <div className="ledger-chart-tooltip" role="tooltip">
@@ -116,16 +116,16 @@ export function LedgerChart({ items, dateRange, visible, onTogglePrivacy, onClos
           </div>
           <ul className="ledger-chart-legend" aria-label={`${label}类别与金额`}>
             {slices.map((slice) => (
-              <li key={slice.label}>
+              <li key={slice.category}>
                 <button
                   type="button"
-                  aria-pressed={selected === slice.label}
+                  aria-label={`查看${slice.label}${label}明细 · ${formatMoney(slice.amount, visible)}`}
                   className={active === slice ? 'active' : undefined}
                   onPointerEnter={(event) => {
-                    if (event.pointerType !== 'touch') setHovered(slice.label);
+                    if (event.pointerType !== 'touch') setHovered(slice.category);
                   }}
                   onPointerLeave={() => setHovered(undefined)}
-                  onClick={() => selectCategory(slice.label)}
+                  onClick={() => onSelectCategory(slice.category)}
                 >
                   <span className="ledger-chart-swatch" style={{ backgroundColor: slice.color }} aria-hidden="true" />
                   <span>{slice.label}</span>

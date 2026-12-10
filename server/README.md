@@ -53,7 +53,7 @@ npm start
 | POST | `/api/auth/register` | 注册 { username, account, password } |
 | POST | `/api/auth/login` | 登录 { account, password } |
 | GET | `/api/data` | 获取当前用户的云端 JSON 数据 |
-| POST | `/api/data` | 将当前用户上传的 JSON 数据与云端数据合并 |
+| POST | `/api/data` | 合并并保存当前用户的数据，返回 `{ ok: true, data }`，其中 `data` 为已保存的合并结果 |
 | GET | `/api/health` | 健康检查 |
 
 登录和同步需要在请求头中携带 `Authorization: Bearer <token>`。

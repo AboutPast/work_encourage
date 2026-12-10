@@ -303,14 +303,15 @@ test('ledger filters date ranges and totals the records across days', async ({ p
   expect(await ledger.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
 });
 
-test('ledger pie chart follows the date filter and highlights categories', async ({ page }) => {
+test('ledger filters by date and note, and drills down from pie slices and legends', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('work-encourager-v1', JSON.stringify({
       expenses: [
-        { id: 'a', date: '2026-11-02', amount: 45, category: 'food' },
-        { id: 'b', date: '2026-11-04', amount: 30, category: 'food' },
-        { id: 'c', date: '2026-11-08', amount: 25, category: 'transport' },
+        { id: 'a', date: '2026-11-02', amount: 45, category: 'food', note: '工作午餐' },
+        { id: 'b', date: '2026-11-04', amount: 30, category: 'food', note: '晚餐' },
+        { id: 'c', date: '2026-11-08', amount: 25, category: 'transport', note: 'Taxi 打车' },
         { id: 'd', date: '2026-11-09', amount: 200, category: 'digital' },
+        { id: 'f', date: '2026-10-31', amount: 42, category: 'transport', note: '月底打车' },
       ],
       incomes: [{ id: 'e', date: '2026-11-02', amount: 180, category: 'bonus' }],
     }));
@@ -334,46 +335,48 @@ test('ledger pie chart follows the date filter and highlights categories', async
   const box = (await chart.boundingBox())!;
   const foodPosition = { x: Math.round(box.width * 0.8), y: Math.round(box.height * 0.5) };
   const food = modal.getByRole('button', { name: /饮食.*75.00/ });
-  const transport = modal.getByRole('button', { name: /交通.*25.00/ });
-  const close = modal.getByRole('button', { name: '关闭弹窗' });
   await chart.hover({ position: foodPosition });
   await expect(food).toHaveClass('active');
   await expect(tooltip).toContainText('饮食');
   await expect(tooltip).toContainText('¥ 75.00');
   await chart.click({ position: foodPosition });
-  await close.hover();
-  await expect(food).toHaveAttribute('aria-pressed', 'true');
-  await expect(food).toHaveClass('active');
-  const foodGradient = await chart.evaluate((element) => getComputedStyle(element).backgroundImage);
+  await expect(modal).toBeHidden();
+  const category = page.getByLabel('分类筛选');
+  const search = page.getByRole('searchbox', { name: '搜索备注' });
+  const totals = page.locator('.ledger-totals');
+  await expect(category).toHaveValue('food');
+  await expect(totals).toContainText('支出合计¥ 75.00');
+  await expect(page.locator('.expense-item')).toHaveCount(2);
 
-  await transport.hover();
-  await expect(transport).toHaveClass('active');
-  await expect(transport).toHaveAttribute('aria-pressed', 'false');
-  await expect(tooltip).toContainText('交通');
-  await expect(chart).not.toHaveCSS('background-image', foodGradient);
-  await close.hover();
-  await expect(chart).toHaveCSS('background-image', foodGradient);
-
-  await transport.click();
-  await close.hover();
-  await expect(transport).toHaveAttribute('aria-pressed', 'true');
-  await expect(tooltip).toContainText('交通');
-  await expect(tooltip).toContainText('¥ 25.00');
-  await expect(chart).not.toHaveCSS('background-image', gradient);
-  await transport.click();
-  await close.hover();
-  await expect(tooltip).toBeHidden();
-  await expect(chart).toHaveCSS('background-image', gradient);
-
+  await page.getByRole('button', { name: '饼状图' }).click();
   await modal.getByRole('button', { name: '收入', exact: true }).click();
   await expect(modal).toContainText('收入合计 ¥ 180.00');
-  await expect(modal.getByRole('button', { name: /奖金.*180.00/ })).toBeVisible();
   await expect(tooltip).toBeHidden();
+  await modal.getByRole('button', { name: /查看奖金收入明细.*180.00/ }).click();
+  await expect(category).toHaveValue('bonus');
+  await expect(totals).toContainText('收入合计¥ 180.00');
+
+  await category.selectOption('transport');
+  await search.fill('  TAXI ');
+  await expect(totals).toContainText('支出合计¥ 25.00');
+  await expect(page.locator('.expense-item')).toContainText('Taxi 打车');
+  await search.fill('不存在');
+  await expect(page.getByRole('heading', { name: '没有符合筛选条件的记录' })).toBeVisible();
+  await page.getByRole('button', { name: '清除筛选' }).click();
+
+  await page.getByRole('button', { name: '上月', exact: true }).click();
+  await search.fill('打车');
+  await page.getByRole('button', { name: '饼状图' }).click();
+  await expect(modal).toContainText('2026-10-01 至 2026-10-31');
   await page.setViewportSize({ width: 375, height: 812 });
   expect(await modal.locator('.modal-panel').evaluate((element) => element.scrollWidth === element.clientWidth)).toBe(true);
+  await modal.getByRole('button', { name: /查看交通支出明细.*42.00/ }).click();
+  await expect(category).toHaveValue('transport');
+  await expect(search).toHaveValue('打车');
+  await expect(totals).toContainText('支出合计¥ 42.00');
+  await expect(page.locator('.expense-item')).toContainText('月底打车');
 
-  await page.keyboard.press('Escape');
-  await expect(modal).toBeHidden();
+  await page.getByRole('button', { name: '清除筛选' }).click();
   await page.getByRole('button', { name: '回到今天' }).click();
   await page.getByRole('button', { name: '饼状图' }).click();
   await expect(modal).toContainText('支出合计 ¥ 30.00');
@@ -483,35 +486,124 @@ test('logging out requires confirmation', async ({ page }) => {
   await expect(page.getByRole('button', { name: '登录', exact: true })).toBeVisible();
 });
 
-test('cloud sync dialogs reflect success, failure and cancelled restore', async ({ page }) => {
+test('manual sync writes merged records locally and persists sync status', async ({ page }) => {
+  await openAtWorkday(page);
+  await page.evaluate(() => {
+    localStorage.setItem('work-encourager-auth-v1', JSON.stringify({
+      token: 'test-token', username: '测试用户', account: 'test',
+    }));
+    localStorage.setItem('work-encourager-v1', JSON.stringify({
+      expenses: [{ id: 'local', date: '2026-11-04', amount: 25, category: 'transport', note: '本机打车' }],
+    }));
+  });
+  let postRequests = 0;
+  await page.route('**/api/data', async (route) => {
+    expect(route.request().method()).toBe('POST');
+    postRequests++;
+    const { data } = route.request().postDataJSON();
+    expect(data.expenses[0].id).toBe('local');
+    expect(data.cloudSync).toBeUndefined();
+    await route.fulfill({
+      json: {
+        ok: true,
+        data: {
+          ...data,
+          settings: { ...data.settings, monthlySalary: 20000 },
+          expenses: [...data.expenses, { id: 'remote', date: '2026-11-04', amount: 42, category: 'food', note: '另一台设备的午餐' }],
+        },
+      },
+    });
+  });
+  await page.reload();
+  const openSettings = page.getByRole('button', { name: '设置', exact: true });
+  const settings = page.getByRole('dialog', { name: '排班与薪资设置' });
+  const status = settings.locator('.sync-status');
+  await openSettings.click();
+  await expect(status).toContainText('待同步');
+  await expect(status).toContainText('暂无');
+  await settings.getByRole('button', { name: '立即同步' }).click();
+  await page.getByRole('dialog', { name: '同步成功' }).getByRole('button', { name: '确定' }).click();
+  await expect(settings.getByLabel('固定月薪（元）')).toHaveValue('20000');
+  await expect(status).toContainText('本机已同步');
+  const time = await status.locator('time').getAttribute('datetime');
+  expect(time).toBeTruthy();
+  expect(postRequests).toBe(1);
+  await settings.getByRole('button', { name: '关闭弹窗' }).click();
+  await page.locator('.desktop-nav').getByRole('button', { name: '记账' }).click();
+  await expect(page.getByText('本机打车')).toBeVisible();
+  await expect(page.getByText('另一台设备的午餐')).toBeVisible();
+
+  await page.reload();
+  await openSettings.click();
+  await expect(status).toContainText('本机已同步');
+  await expect(status.locator('time')).toHaveAttribute('datetime', time!);
+  await settings.getByLabel('固定月薪（元）').fill('21000');
+  await settings.getByRole('button', { name: '保存并重新计算' }).click();
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.reload();
+  await openSettings.click();
+  await expect(status).toContainText('待同步');
+  await expect(status.locator('time')).toHaveAttribute('datetime', time!);
+});
+
+test('manual sync preserves edits made while the response is in flight', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('work-encourager-auth-v1', JSON.stringify({
       token: 'test-token', username: '测试用户', account: 'test',
     }));
   });
-  let uploadResponse: object = {};
-  let backup: unknown = null;
+  let finishFirstRequest!: () => void;
+  const firstResponse = new Promise<void>((resolve) => { finishFirstRequest = resolve; });
+  let requests = 0;
+  await page.route('**/api/data', async (route) => {
+    const { data } = route.request().postDataJSON();
+    if (++requests === 1) await firstResponse;
+    else expect(data.settings.monthlySalary).toBe(21500);
+    await route.fulfill({ json: { ok: true, data } });
+  });
+  await openAtWorkday(page);
+  await page.getByRole('button', { name: '立即同步', exact: true }).click();
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  const settings = page.getByRole('dialog', { name: '排班与薪资设置' });
+  await settings.getByLabel('固定月薪（元）').fill('21500');
+  await settings.getByRole('button', { name: '保存并重新计算' }).click();
+  finishFirstRequest();
+
+  const pending = page.getByRole('dialog', { name: '同步待完成' });
+  await expect(pending).toContainText('本机数据在操作期间有更新');
+  await pending.getByRole('button', { name: '立即同步' }).click();
+  await expect(page.getByRole('dialog', { name: '同步成功' })).toBeVisible();
+});
+
+test('cloud failures explain retry, missing backup and expired login', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('work-encourager-auth-v1', JSON.stringify({
+      token: 'test-token', username: '测试用户', account: 'test',
+    }));
+  });
+  let expired = false;
   let restoreRequests = 0;
   await page.route('**/api/data', async (route) => {
     if (route.request().method() === 'POST') {
-      if ('ok' in uploadResponse) backup = route.request().postDataJSON().data;
-      await route.fulfill({ json: uploadResponse });
+      if (expired) await route.fulfill({ status: 401, json: { code: 'TOKEN_INVALID' } });
+      else await route.abort('internetdisconnected');
     } else {
       restoreRequests++;
-      await route.fulfill({ json: { data: backup } });
+      await route.fulfill({ json: { data: null } });
     }
   });
 
   await openAtWorkday(page);
   await page.getByRole('button', { name: '设置', exact: true }).click();
   const settings = page.getByRole('dialog', { name: '排班与薪资设置' });
-  const upload = settings.getByRole('button', { name: '上传到云端' });
+  const sync = settings.getByRole('button', { name: '立即同步' });
   const restore = settings.getByRole('button', { name: '从云端恢复' });
 
-  await upload.click();
-  const uploadFailure = page.getByRole('dialog', { name: '上传失败' });
-  await expect(uploadFailure).toContainText('请检查网络或联系管理员');
-  await uploadFailure.getByRole('button', { name: '确定' }).click();
+  await sync.click();
+  const syncFailure = page.getByRole('dialog', { name: '同步失败' });
+  await expect(syncFailure).toContainText('恢复连接后重试');
+  await expect(syncFailure.getByRole('button', { name: '重试' })).toBeVisible();
+  await syncFailure.getByRole('button', { name: '确定' }).click();
 
   page.once('dialog', (dialog) => dialog.dismiss());
   await restore.click();
@@ -521,17 +613,13 @@ test('cloud sync dialogs reflect success, failure and cancelled restore', async 
   page.once('dialog', (dialog) => dialog.accept());
   await restore.click();
   const restoreFailure = page.getByRole('dialog', { name: '恢复失败' });
-  await expect(restoreFailure).toContainText('请检查网络或联系管理员');
-  await restoreFailure.getByRole('button', { name: '确定' }).click();
-  await settings.getByRole('button', { name: '关闭弹窗' }).click();
-
-  uploadResponse = { ok: true };
-  await page.getByRole('button', { name: '上传数据到云端' }).click();
-  await page.getByRole('dialog', { name: '上传成功' }).getByRole('button', { name: '确定' }).click();
-
-  page.once('dialog', (dialog) => dialog.accept());
-  await page.getByRole('button', { name: '从云端恢复数据' }).click();
-  await expect(page.getByRole('dialog', { name: '恢复成功' })).toContainText('已从云端恢复数据');
+  await expect(restoreFailure).toContainText('这个账号还没有云端备份');
+  expired = true;
+  await restoreFailure.getByRole('button', { name: '立即同步' }).click();
+  await expect(syncFailure).toContainText('登录已失效');
+  await syncFailure.getByRole('button', { name: '重新登录' }).click();
+  await expect(page.getByRole('dialog', { name: '登录到云端' })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('work-encourager-auth-v1'))).toBeNull();
 });
 
 test('ledger creates records when randomUUID is unavailable on insecure HTTP', async ({ page }) => {

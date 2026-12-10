@@ -202,19 +202,42 @@ export function normalizeAppData(value: unknown): AppData {
   };
 }
 
-export function loadAppData(): AppData {
+export interface LocalAppState {
+  data: AppData;
+  lastSync?: { account: string; at: number };
+  pending: boolean;
+}
+
+export function readStoredAppState(): string | null {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? normalizeAppData(JSON.parse(raw)) : freshDefaultData();
+    return localStorage.getItem(STORAGE_KEY);
   } catch {
-    return freshDefaultData();
+    return null;
   }
 }
 
-export function saveAppData(data: AppData) {
+export function loadAppState(raw: string | null): LocalAppState {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    const saved = asRecord(raw ? JSON.parse(raw) : null);
+    const sync = asRecord(saved.cloudSync);
+    const lastSync = typeof sync.account === 'string' && syncTimestamp(sync.at)
+      ? { account: sync.account, at: sync.at }
+      : undefined;
+    return { data: normalizeAppData(saved), lastSync, pending: !lastSync || sync.pending !== false };
   } catch {
-    // The app remains usable when storage is unavailable (for example, private mode).
+    return { data: freshDefaultData(), pending: true };
+  }
+}
+
+export function saveAppState({ data, lastSync, pending }: LocalAppState): string | null {
+  try {
+    const serialized = JSON.stringify({
+      ...data,
+      cloudSync: lastSync ? { ...lastSync, pending } : undefined,
+    });
+    localStorage.setItem(STORAGE_KEY, serialized);
+    return serialized;
+  } catch {
+    return null;
   }
 }

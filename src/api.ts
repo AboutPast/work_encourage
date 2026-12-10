@@ -1,5 +1,4 @@
 import { API_BASE_URL } from './config';
-import { loadAuth, clearAuth } from './auth';
 import type { AppData } from './types';
 
 export class ApiError extends Error {
@@ -14,27 +13,27 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const auth = loadAuth();
   const url = `${API_BASE_URL}${path}`;
   const headers = new Headers(options.headers);
   headers.set('Content-Type', 'application/json');
-  if (auth) {
-    headers.set('Authorization', `Bearer ${auth.token}`);
-  }
-
   let response: Response;
+  let text: string;
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 30_000);
   try {
-    response = await fetch(url, { ...options, headers });
+    response = await fetch(url, { ...options, headers, signal: controller.signal });
+    text = await response.text();
   } catch (cause) {
     throw new ApiError(
       `无法连接到服务器：${cause instanceof Error ? cause.message : '请检查网络或 API 地址'}`,
       undefined,
       'NETWORK_ERROR',
     );
+  } finally {
+    window.clearTimeout(timeout);
   }
 
   let body: unknown;
-  const text = await response.text();
   try {
     body = text ? JSON.parse(text) : {};
   } catch {
@@ -42,11 +41,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
 
   if (!response.ok) {
-    const message = (body as { message?: string }).message || `请求失败（${response.status}）`;
-    if (response.status === 401) {
-      clearAuth();
-    }
-    throw new ApiError(message, response.status, (body as { code?: string }).code);
+    const error = body as { message?: string; code?: string } | null;
+    throw new ApiError(error?.message || `请求失败（${response.status}）`, response.status, error?.code);
   }
 
   return body as T;
@@ -83,20 +79,33 @@ export async function login(input: LoginInput): Promise<AuthResponse> {
   });
 }
 
-export async function fetchCloudData(): Promise<AppData> {
-  const { data } = await request<{ data: AppData | null }>('/api/data');
-  if (!data) {
-    throw new ApiError('云端暂无数据', 404, 'NO_CLOUD_DATA');
-  }
-  return data;
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-export async function saveCloudData(data: AppData): Promise<void> {
-  const result = await request<{ ok?: boolean } | null>('/api/data', {
+export async function fetchCloudData(token: string): Promise<AppData> {
+  const result = await request<{ data?: AppData | null } | null>('/api/data', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (result?.data === null) {
+    throw new ApiError('云端暂无数据', 404, 'NO_CLOUD_DATA');
+  }
+  if (!isObject(result?.data)) {
+    throw new ApiError('服务器未返回有效的云端数据', undefined, 'INVALID_CLOUD_RESPONSE');
+  }
+  return result.data;
+}
+
+export async function syncCloudData(token: string, data: AppData): Promise<AppData> {
+  const result = await request<{ ok?: boolean; data?: AppData } | null>('/api/data', {
     method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
     body: JSON.stringify({ data }),
   });
-  if (result?.ok !== true) {
-    throw new ApiError('服务器未确认上传成功', undefined, 'INVALID_UPLOAD_RESPONSE');
+  const merged = result?.data;
+  if (result?.ok !== true || !merged || !isObject(merged.settings)
+    || !Array.isArray(merged.expenses) || !Array.isArray(merged.incomes) || !Array.isArray(merged.exceptions)) {
+    throw new ApiError('服务器未返回有效的同步结果', undefined, 'INVALID_CLOUD_RESPONSE');
   }
+  return merged;
 }

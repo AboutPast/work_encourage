@@ -204,6 +204,7 @@ app.post('/api/data', authMiddleware, async (req: AuthenticatedRequest, res) => 
   }
   try {
     const connection = await pool.getConnection();
+    let merged: ReturnType<typeof mergeCloudData>;
     try {
       await connection.beginTransaction();
       const [users] = await connection.execute<(mysql.RowDataPacket & { data_json: string | null })[]>(
@@ -216,7 +217,7 @@ app.post('/api/data', authMiddleware, async (req: AuthenticatedRequest, res) => 
         return;
       }
       const cloud = cloudDataSchema.parse(JSON.parse(users[0].data_json ?? 'null') ?? {});
-      const merged = mergeCloudData(cloud, uploaded.data);
+      merged = mergeCloudData(cloud, uploaded.data);
       await connection.execute(
         'UPDATE users SET data_json = ? WHERE id = ?',
         [JSON.stringify(merged), req.auth!.userId],
@@ -228,7 +229,7 @@ app.post('/api/data', authMiddleware, async (req: AuthenticatedRequest, res) => 
     } finally {
       connection.release();
     }
-    res.json({ ok: true });
+    res.json({ ok: true, data: merged });
   } catch (err) {
     console.error('保存数据失败', err);
     res.status(500).json({ message: '服务器内部错误', code: 'INTERNAL_ERROR' });

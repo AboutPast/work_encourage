@@ -1243,6 +1243,24 @@ svg {
   min-height: 44px;
 }
 
+.ledger-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 14px;
+  padding: 14px 26px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ledger-filters .field {
+  flex: 0 1 180px;
+  min-width: 0;
+}
+
+.ledger-filters .text-button {
+  min-height: 44px;
+}
+
 .ledger-record-count {
   color: var(--muted);
   font-size: 11px;
@@ -2867,8 +2885,13 @@ ul.update-notes {
   }
 
   .ledger-totals,
+  .ledger-filters,
   .ledger-date-error {
     padding-inline: 18px;
+  }
+
+  .ledger-filters .field {
+    flex: 1 1 120px;
   }
 
   .expense-groups {
@@ -3002,6 +3025,7 @@ ul.update-notes {
 
 /* 云端同步相关样式 */
 .sync-button {
+  position: relative;
   min-height: 44px;
   display: flex;
   align-items: center;
@@ -3023,6 +3047,28 @@ ul.update-notes {
 .sync-button:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+.sync-pending-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+
+.sync-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.sync-status strong {
+  color: var(--text-strong);
 }
 
 .auth-form {

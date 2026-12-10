@@ -41,7 +41,7 @@ type EntryKind = 'expense' | 'income';
 type EntryCategory = ExpenseCategory | IncomeCategory;
 export type LedgerItem = { kind: 'expense'; record: Expense } | { kind: 'income'; record: Income };
 
-const expenseCategoryDetails: Record<ExpenseCategory, { label: string; icon: LucideIcon }> = {
+export const expenseCategoryDetails: Record<ExpenseCategory, { label: string; icon: LucideIcon }> = {
   food: { label: '饮食', icon: Utensils },
   entertainment: { label: '娱乐', icon: Gamepad2 },
   sports: { label: '运动', icon: Dumbbell },
@@ -57,7 +57,7 @@ const expenseCategoryDetails: Record<ExpenseCategory, { label: string; icon: Luc
   other: { label: '其他', icon: MoreHorizontal },
 };
 
-const incomeCategoryDetails: Record<IncomeCategory, { label: string; icon: LucideIcon }> = {
+export const incomeCategoryDetails: Record<IncomeCategory, { label: string; icon: LucideIcon }> = {
   bonus: { label: '奖金', icon: Award },
   lottery: { label: '彩票', icon: Ticket },
   found_money: { label: '捡到钱', icon: HandCoins },

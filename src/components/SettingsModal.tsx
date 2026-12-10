@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Capacitor } from '@capacitor/core';
-import { CloudDownload, CloudUpload, Download, LogIn, Upload } from 'lucide-react';
+import { CloudDownload, Download, LogIn, RefreshCw, Upload } from 'lucide-react';
 import { version as webVersion } from '../../package.json';
 import { Modal } from './Modal';
 import { readAndroidVersion } from '../androidUpdates';
 import { parseDataBackup } from '../dataTransfer';
 import { stopNumberStepKeys, stopNumberWheel } from '../numberInput';
+import type { LocalAppState } from '../storage';
 import type { AppData, Settings } from '../types';
 import type { AuthInfo } from '../auth';
 
@@ -21,10 +22,12 @@ interface SettingsModalProps {
   onSave: (settings: Settings) => void;
   onExport: () => Promise<string>;
   onImport: (data: AppData) => void;
-  onUpload: () => Promise<void>;
-  onDownload: () => Promise<void>;
+  onSync: () => void;
+  onRestore: () => void;
   onLogin: () => void;
-  syncing: 'upload' | 'download' | null;
+  syncing: 'sync' | 'restore' | null;
+  pending: boolean;
+  lastSync: LocalAppState['lastSync'];
   onClose: () => void;
 }
 
@@ -38,13 +41,17 @@ export function SettingsModal({
   onSave,
   onExport,
   onImport,
-  onUpload,
-  onDownload,
+  onSync,
+  onRestore,
   onLogin,
   syncing,
+  pending,
+  lastSync,
   onClose,
 }: SettingsModalProps) {
-  const [draft, setDraft] = useState({ ...settings });
+  const [changes, setChanges] = useState<Partial<Settings>>({});
+  const draft = { ...settings, ...changes };
+  const lastSyncDate = lastSync ? new Date(lastSync.at) : undefined;
   const [error, setError] = useState('');
   const [transferMessage, setTransferMessage] = useState('');
   const [exporting, setExporting] = useState(false);
@@ -66,7 +73,11 @@ export function SettingsModal({
   }, [isAndroid]);
 
   function update<K extends keyof Settings>(key: K, value: Settings[K]) {
-    setDraft((current) => ({ ...current, [key]: value }));
+    setChanges((current) => {
+      const changes = { ...current, [key]: value };
+      if (value === settings[key]) delete changes[key];
+      return changes;
+    });
   }
 
   function submit(event: FormEvent) {
@@ -252,9 +263,18 @@ export function SettingsModal({
             <h3>云端同步</h3>
             <p className="field-help">
               {auth
-                ? `当前登录：${auth.username}（${auth.account}）。上传会合并本机和云端的记录，恢复会用云端数据覆盖本机。`
-                : '登录账号后，可将数据上传到服务器，或在其他设备登录后恢复数据。'}
+                ? `${auth.username}（${auth.account}） · 同步会合并本机和云端的数据，并保存到两端。`
+                : '在其他设备登录同一账号后，点击「立即同步」即可合并记录。'}
             </p>
+          </div>
+          <div className="sync-status" role="status">
+            <strong>{syncing ? '处理中…' : pending ? '待同步' : '本机已同步'}</strong>
+            <span>
+              上次同步成功时间{!auth && lastSync ? `（${lastSync.account}）` : ''}：
+              {lastSyncDate
+                ? <time dateTime={lastSyncDate.toISOString()}>{lastSyncDate.toLocaleString('zh-CN', { hour12: false })}</time>
+                : '暂无'}
+            </span>
           </div>
           <div className="backup-actions">
             {auth ? (
@@ -263,17 +283,17 @@ export function SettingsModal({
                   type="button"
                   className="button primary"
                   disabled={syncing !== null}
-                  onClick={onUpload}
+                  onClick={onSync}
                 >
-                  <CloudUpload size={17} aria-hidden="true" /> {syncing === 'upload' ? '上传中…' : '上传到云端'}
+                  <RefreshCw size={17} aria-hidden="true" /> {syncing === 'sync' ? '同步中…' : '立即同步'}
                 </button>
                 <button
                   type="button"
                   className="button secondary"
                   disabled={syncing !== null}
-                  onClick={onDownload}
+                  onClick={onRestore}
                 >
-                  <CloudDownload size={17} aria-hidden="true" /> {syncing === 'download' ? '恢复中…' : '从云端恢复'}
+                  <CloudDownload size={17} aria-hidden="true" /> {syncing === 'restore' ? '恢复中…' : '从云端恢复'}
                 </button>
               </>
             ) : (
@@ -282,7 +302,7 @@ export function SettingsModal({
               </button>
             )}
           </div>
-          {auth && <p className="field-help">恢复前会在设置弹窗外再次确认，确认后无法撤销。</p>}
+          {auth && <p className="field-help">从云端恢复会覆盖本机数据，操作前需要确认。</p>}
         </section>
 
         <section className="form-section data-backup-section">

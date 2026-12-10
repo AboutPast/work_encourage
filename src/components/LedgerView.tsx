@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { PieChart, Plus, ReceiptText } from 'lucide-react';
 import { formatMoney } from '../format';
 import { calculatePeriodBalance } from '../ledger';
 import { addDays, fromDateKey, getPeriodBounds, toDateKey } from '../salaryEngine';
-import type { DayException, Expense, Income, Period, Settings } from '../types';
-import { LedgerEntryModal, LedgerEntryRow, type LedgerItem } from './LedgerEntry';
+import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, type DayException, type Expense, type Income, type Period, type Settings } from '../types';
+import { expenseCategoryDetails, incomeCategoryDetails, LedgerEntryModal, LedgerEntryRow, type LedgerItem } from './LedgerEntry';
 import { LedgerChart } from './LedgerChart';
 
 const periodDetails: Record<Period, { title: string; caption: string }> = {
@@ -61,6 +61,11 @@ export function LedgerView({
   const todayKey = toDateKey(now);
   const [selectedDate, setSelectedDate] = useState(todayKey);
   const [endDate, setEndDate] = useState<string>();
+  const [query, setQuery] = useState('');
+  const [category, setCategory] = useState('');
+  const categoryInput = useRef<HTMLSelectElement>(null);
+  const keyword = query.trim().toLowerCase();
+  const hasFilters = Boolean(category || keyword);
   const isRange = endDate !== undefined;
   const lastDate = endDate ?? selectedDate;
   const datesValid = Boolean(selectedDate && lastDate && selectedDate <= lastDate);
@@ -71,34 +76,45 @@ export function LedgerView({
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  const { groups, items, totalIncome, totalExpense } = useMemo(() => {
-    const groups: Array<{ date: string; items: LedgerItem[] }> = [];
-    let totalIncome = 0;
-    let totalExpense = 0;
-    if (!datesValid) return { groups, items: [], totalIncome, totalExpense };
-
+  const chartItems = useMemo(() => {
+    if (!datesValid) return [];
     const entries: LedgerItem[] = [
       ...expenses.map((record): LedgerItem => ({ kind: 'expense', record })),
       ...incomes.map((record): LedgerItem => ({ kind: 'income', record })),
     ];
-    const sorted = entries
-      .filter(({ record }) => record.date >= selectedDate && record.date <= lastDate)
+    return entries
+      .filter(({ record }) => record.date >= selectedDate && record.date <= lastDate
+        && (!keyword || record.note?.toLowerCase().includes(keyword)))
       .sort((a, b) => b.record.date.localeCompare(a.record.date)
         || b.record.createdAt.localeCompare(a.record.createdAt));
-    for (const item of sorted) {
+  }, [expenses, incomes, datesValid, selectedDate, lastDate, keyword]);
+
+  const { groups, count, totalIncome, totalExpense } = useMemo(() => {
+    const groups: Array<{ date: string; items: LedgerItem[] }> = [];
+    let count = 0;
+    let totalIncome = 0;
+    let totalExpense = 0;
+    for (const item of chartItems) {
+      if (category && item.record.category !== category) continue;
+      count++;
       const current = groups.at(-1);
       if (current?.date === item.record.date) current.items.push(item);
       else groups.push({ date: item.record.date, items: [item] });
       if (item.kind === 'income') totalIncome += item.record.amount;
       else totalExpense += item.record.amount;
     }
-    return { groups, items: sorted, totalIncome, totalExpense };
-  }, [expenses, incomes, datesValid, selectedDate, lastDate]);
+    return { groups, count, totalIncome, totalExpense };
+  }, [chartItems, category]);
 
-  function selectPeriod(period: 'weekly' | 'monthly') {
-    const { start, end } = getPeriodBounds(period, now);
+  function selectPeriod(period: 'weekly' | 'monthly', date = now) {
+    const { start, end } = getPeriodBounds(period, date);
     setSelectedDate(toDateKey(new Date(start)));
     setEndDate(toDateKey(addDays(new Date(end), -1)));
+  }
+
+  function clearFilters() {
+    setCategory('');
+    setQuery('');
   }
 
   function openCreate() {
@@ -200,6 +216,9 @@ export function LedgerView({
               )}
               <button type="button" className="button secondary" onClick={() => selectPeriod('weekly')}>本周</button>
               <button type="button" className="button secondary" onClick={() => selectPeriod('monthly')}>本月</button>
+              <button type="button" className="button secondary" onClick={() => (
+                selectPeriod('monthly', new Date(now.getFullYear(), now.getMonth() - 1, 1))
+              )}>上月</button>
               {(isRange || selectedDate !== todayKey) && (
                 <button type="button" className="text-button" onClick={() => {
                   setSelectedDate(todayKey);
@@ -210,9 +229,33 @@ export function LedgerView({
           </div>
         </header>
 
+        <div className="ledger-filters">
+          <label className="field">
+            <span>搜索备注</span>
+            <input type="search" placeholder="输入关键词" value={query} onChange={(event) => setQuery(event.target.value)} />
+          </label>
+          <label className="field">
+            <span>分类筛选</span>
+            <select ref={categoryInput} value={category} onChange={(event) => setCategory(event.target.value)}>
+              <option value="">全部分类</option>
+              <optgroup label="支出">
+                {EXPENSE_CATEGORIES.map((key) => (
+                  <option key={key} value={key}>{expenseCategoryDetails[key].label}</option>
+                ))}
+              </optgroup>
+              <optgroup label="收入">
+                {INCOME_CATEGORIES.map((key) => (
+                  <option key={key} value={key}>{incomeCategoryDetails[key].label}</option>
+                ))}
+              </optgroup>
+            </select>
+          </label>
+          {hasFilters && <button type="button" className="text-button" onClick={clearFilters}>清除筛选</button>}
+        </div>
+
         {datesValid && (
           <div className="ledger-totals" role="status">
-            <span className="ledger-record-count">{items.length} 笔记录</span>
+            <span className="ledger-record-count">{count} 笔记录</span>
             <dl>
               <div><dt>收入合计</dt><dd>{formatMoney(totalIncome, visible)}</dd></div>
               <div><dt>支出合计</dt><dd>{formatMoney(totalExpense, visible)}</dd></div>
@@ -225,6 +268,12 @@ export function LedgerView({
           <p className="ledger-date-error" role="alert">
             {selectedDate && lastDate ? '结束日期不能早于开始日期。' : '请选择日期。'}
           </p>
+        ) : groups.length === 0 && hasFilters ? (
+          <div className="expense-empty">
+            <h3>没有符合筛选条件的记录</h3>
+            <p>可以调整日期、分类或备注关键词。</p>
+            <button type="button" className="button secondary" onClick={clearFilters}>查看所选日期的全部记录</button>
+          </div>
         ) : groups.length === 0 ? (
           <div className="expense-empty">
             <span className="expense-empty-icon" aria-hidden="true"><ReceiptText size={30} /></span>
@@ -270,10 +319,15 @@ export function LedgerView({
       )}
       {chartOpen && datesValid && (
         <LedgerChart
-          items={items}
+          items={chartItems}
           dateRange={selectedDate === lastDate ? selectedDate : `${selectedDate} 至 ${lastDate}`}
           visible={visible}
           onTogglePrivacy={onTogglePrivacy}
+          onSelectCategory={(next) => {
+            setCategory(next);
+            setChartOpen(false);
+            requestAnimationFrame(() => categoryInput.current?.focus());
+          }}
           onClose={() => setChartOpen(false)}
         />
       )}
